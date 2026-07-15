@@ -18,14 +18,16 @@ Route::middleware(['web', 'auth', 'tenant'])
             ->middleware('can:gbp.connect.rooftop')->name('connect');
     });
 
-// ── Session-authed /api/v1/gbp/* read endpoints ──────────────────────────────
+// ── Session-authed /api/v1/gbp/* endpoints (extracted-plugin browser surface) ─
 //
 // Ports core router.ts getConnectionStatus / listLocations / listReviews /
-// getReportingOverview / getSyncRuns. Same 'web'+'auth'+'tenant' stack as the
-// dashboard (session-cookie auth + TenantContext via the 'tenant' middleware).
-// Each route is gated on its core permission; every read is auto-scoped to the
-// acting tenant via BelongsToTenant.
-Route::middleware(['web', 'auth', 'tenant'])
+// getReportingOverview / getSyncRuns (+ the mutations below). Runs under the
+// core `session-api` group (auth:sanctum resolving the browser `web` session +
+// the `tenant` group for TenantContext + the #6 GUC), mirroring vb-hrizn — the
+// extracted React UI fetches these as the logged-in user. Each route is gated on
+// its core permission; every read is auto-scoped to the acting tenant via
+// BelongsToTenant. Responses use the App\Support\ApiResponse envelope.
+Route::middleware(['web', 'session-api'])
     ->prefix('api/v1/gbp')->name('gbp.api.')->group(function () {
         Route::get('/connections', [ConnectionController::class, 'status'])
             ->middleware('can:gbp.settings.read.rooftop')->name('connections');
