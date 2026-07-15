@@ -11,6 +11,12 @@
   "uiMode": "module",
   "ui": {
     "entry": "dist/entry.js",
+    "routes": [
+      {
+        "route": "/dashboard/plugins/vb-google-business-profile/view",
+        "title": "Google Business Profile"
+      }
+    ],
     "nav": [
       {
         "key": "google-business-profile",
