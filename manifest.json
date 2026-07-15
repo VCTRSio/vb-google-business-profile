@@ -1,0 +1,59 @@
+{
+  "id": "vb-google-business-profile",
+  "slug": "vb-google-business-profile",
+  "name": "Google Business Profile",
+  "version": "1.0.0",
+  "description": "Connect rooftops to Google Business Profile: mirror locations, read and reply to reviews, and track local search performance.",
+  "visibility": "first_party",
+  "status": "published",
+  "enabledByDefault": true,
+  "provider": "Vctrs\\Plugins\\VbGoogleBusinessProfile\\GoogleBusinessProfileServiceProvider",
+  "uiMode": "module",
+  "ui": {
+    "entry": "dist/entry.js",
+    "nav": [
+      {
+        "key": "google-business-profile",
+        "label": "Google Business Profile",
+        "path": "/dashboard/plugins/vb-google-business-profile/view"
+      }
+    ]
+  },
+  "permissions": [
+    "gbp.settings.read.rooftop",
+    "gbp.settings.write.rooftop",
+    "gbp.connect.rooftop",
+    "gbp.locations.read.rooftop",
+    "gbp.locations.sync.rooftop",
+    "gbp.reviews.read.rooftop",
+    "gbp.reviews.reply.rooftop",
+    "gbp.reporting.read.rooftop"
+  ],
+  "settings": {
+    "admin": [
+      {
+        "key": "autoSyncNewLocations",
+        "type": "boolean",
+        "default": true,
+        "label": "Auto-Sync New Locations",
+        "description": "Automatically include newly discovered Google locations in scheduled sync jobs.",
+        "group": "Sync"
+      }
+    ]
+  },
+  "nav": [
+    {
+      "key": "google-business-profile",
+      "label": "Google Business Profile",
+      "href": "/dashboard/plugins/vb-google-business-profile/view",
+      "icon": "mapPin"
+    }
+  ],
+  "widgets": [
+    { "key": "connectedLocations", "title": "Connected Locations", "permission": "gbp.locations.read.rooftop" },
+    { "key": "unrepliedReviews", "title": "Unreplied Reviews", "permission": "gbp.reviews.read.rooftop" },
+    { "key": "reviewSentiment", "title": "Review Sentiment (90d)", "permission": "gbp.reviews.read.rooftop" },
+    { "key": "recentReviews", "title": "Recent Reviews", "permission": "gbp.reviews.read.rooftop" }
+  ],
+  "distribution": "extracted"
+}
