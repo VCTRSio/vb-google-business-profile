@@ -4,19 +4,8 @@ use Illuminate\Support\Facades\Route;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Http\Controllers\ConnectionController;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Http\Controllers\LocationController;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Http\Controllers\OauthController;
-use Vctrs\Plugins\VbGoogleBusinessProfile\Http\Controllers\OverviewController;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Http\Controllers\ReportingController;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Http\Controllers\ReviewController;
-
-Route::middleware(['web', 'auth', 'tenant'])
-    ->prefix('dashboard/google-business-profile')
-    ->name('gbp.')
-    ->group(function () {
-        Route::get('/', [OverviewController::class, 'index'])
-            ->middleware('can:gbp.reviews.read.rooftop')->name('index');
-        Route::post('/connect', [OauthController::class, 'getConnectPath'])
-            ->middleware('can:gbp.connect.rooftop')->name('connect');
-    });
 
 // ── Session-authed /api/v1/gbp/* endpoints (extracted-plugin browser surface) ─
 //
@@ -29,6 +18,13 @@ Route::middleware(['web', 'auth', 'tenant'])
 // BelongsToTenant. Responses use the App\Support\ApiResponse envelope.
 Route::middleware(['web', 'session-api'])
     ->prefix('api/v1/gbp')->name('gbp.api.')->group(function () {
+        // Begin the OAuth connect flow. Ports the now-removed dead web POST connect
+        // route → getConnectPath, now enveloped: returns { data: { authorizeUrl } } and
+        // the ESM UI navigates the browser to Google via window.location.href (the
+        // client-fetch analog of the old redirect()->away()).
+        Route::post('/connect', [OauthController::class, 'getConnectPath'])
+            ->middleware('can:gbp.connect.rooftop')->name('connect');
+
         Route::get('/connections', [ConnectionController::class, 'status'])
             ->middleware('can:gbp.settings.read.rooftop')->name('connections');
         Route::get('/locations', [LocationController::class, 'index'])

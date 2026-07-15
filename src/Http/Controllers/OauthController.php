@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Vctrs\Plugins\VbGoogleBusinessProfile\Http\Controllers;
 
 use App\Http\Controllers\Controller;
+use App\Support\ApiResponse;
 use App\Support\SystemContext;
 use App\Support\TenantContext;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -27,32 +29,36 @@ use Vctrs\Plugins\VbGoogleBusinessProfile\Services\GoogleOAuthClient;
  */
 class OauthController extends Controller
 {
-    private const DASHBOARD = '/dashboard/google-business-profile';
+    private const DASHBOARD = '/dashboard/plugins/vb-google-business-profile/view';
 
     /**
      * Begin the connect flow: build a PKCE authorize URL and persist a 10-minute
-     * oauth_state, then redirect the browser to Google.
+     * oauth_state, then return it in the ApiResponse envelope for the ESM UI to
+     * navigate to (window.location.href = authorizeUrl) — the client-fetch analog
+     * of the old redirect()->away() top-level navigation.
      *
      * Rooftop-only (router.ts:128). When credentials are unset we preserve the
-     * stub UX — a flashed "OAuth configuration required" error rather than a
-     * broken redirect to Google.
+     * stub UX — an "OAuth configuration required" error (now a 422 error envelope
+     * surfaced inline) rather than a broken redirect to Google.
      */
-    public function getConnectPath(Request $request): RedirectResponse
+    public function getConnectPath(Request $request): JsonResponse
     {
         $ctx = app(TenantContext::class);
 
         if ($ctx->activeTenantType() !== 'rooftop') {
-            return back()->withErrors([
-                'connect' => 'Google Business Profile connections must be linked to a rooftop.',
-            ]);
+            return ApiResponse::error(
+                'Google Business Profile connections must be linked to a rooftop.',
+                422,
+            );
         }
 
         $oauth = app(GoogleOAuthClient::class);
 
         if ($oauth->credentials() === null) {
-            return back()->withErrors([
-                'connect' => 'OAuth configuration required — set Google Business Profile client credentials to connect a live account.',
-            ]);
+            return ApiResponse::error(
+                'OAuth configuration required — set Google Business Profile client credentials to connect a live account.',
+                422,
+            );
         }
 
         $state = $oauth->generateState();
@@ -76,7 +82,7 @@ class OauthController extends Controller
             'codeChallenge' => $challenge,
         ]);
 
-        return redirect()->away($authorizeUrl);
+        return ApiResponse::success(['authorizeUrl' => $authorizeUrl]);
     }
 
     /**
