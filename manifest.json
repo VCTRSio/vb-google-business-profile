@@ -2,6 +2,7 @@
   "id": "vb-google-business-profile",
   "slug": "vb-google-business-profile",
   "name": "Google Business Profile",
+  "author": "Angus Fox",
   "version": "1.0.0",
   "description": "Connect rooftops to Google Business Profile: mirror locations, read and reply to reviews, and track local search performance.",
   "visibility": "first_party",
