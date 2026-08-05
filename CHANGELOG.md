@@ -2,6 +2,30 @@
 
 All notable changes to Google Business Profile are documented here.
 
+## [1.1.0] - 2026-08-05
+
+### Added
+- Reputation events — when a review is first mirrored, gbp raises a
+  `FeedEventRequested` activity-feed event (`gbp.review.received`, or
+  `gbp.review.low_star` for 1–2★), and additionally a high-priority `TaskRequested`
+  ("Respond to N★ Google review at …") for a new 1–2★ review, so the platform's
+  task and activity systems surface unhappy customers as they arrive. Events fire
+  once, only on a genuinely-new review (idempotent across the hourly re-sync), and
+  are best-effort — a feed/outbox failure never disrupts a sync.
+- `GbpDirectory` — the first outbound read seam gbp exposes to sibling plugins: a
+  PII-free, tenant-scoped `reputationSummary()` (connected locations, unreplied
+  reviews, 90-day average rating) and `locationsFor()` (id / title / category /
+  Google location id), bound as a singleton.
+- Location↔rooftop linking — each synced location is linked to its rooftop via the
+  host `entity_references` table (relation `mirrors`), so any plugin can discover a
+  rooftop's Google locations (`forTarget('rooftop', …)`) without importing gbp.
+
+### Fixed
+- Review star ratings — `syncReviews` previously `(int)`-cast Google's `ONE`…`FIVE`
+  star **enum**, storing `0` for every real review; ratings are now mapped to `1…5`.
+  This repairs the review-sentiment widget, the average-rating stat, and the star
+  display, all of which read `star_rating`.
+
 ## [1.0.0] - 2026-07-14
 
 ### Added
