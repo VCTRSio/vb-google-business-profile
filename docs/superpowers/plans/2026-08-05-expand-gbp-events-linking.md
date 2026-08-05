@@ -27,6 +27,11 @@ React ESM UI + vitest.
 - All reads/writes tenant-scoped: `withoutGlobalScope(TenantScope::class)` + explicit
   `where('tenant_type'/'tenant_id')` (the plugin's established idiom).
 - `dist/` is rebuilt for the UI task but **NOT committed** (only `ui/` sources).
+- **Harness note:** the gbp tables are NOT in the core schema dump post-extraction, so
+  every new table-dependent test file MUST add `beforeEach(fn () => gbpRunMigrations());`
+  immediately after `require_once __DIR__.'/gbp_bootstrap.php';` (idempotent; mirrors
+  `GbpMigrationsTest`/`GbpRlsIsolationTest`). `GbpSyncTest` already carries this (pre-SDD
+  baseline fix). `GbpRatingTest` needs no tables and may omit it.
 
 ---
 

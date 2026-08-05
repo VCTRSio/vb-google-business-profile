@@ -14,6 +14,11 @@ use Vctrs\Plugins\VbGoogleBusinessProfile\Services\GbpSyncService;
 
 require_once __DIR__.'/gbp_bootstrap.php';
 
+// The gbp tables left the core schema dump when the plugin was extracted, so this
+// pure-service suite must create them directly (idempotent — mirrors GbpMigrationsTest
+// / GbpRlsIsolationTest). Prior to this the suite silently relied on tables-in-dump.
+beforeEach(fn () => gbpRunMigrations());
+
 /**
  * Extracted-plugin port of core tests/Feature/Plugins/GoogleBusinessProfileSyncTest.php
  * — GbpSyncService::syncLocations / syncReviews / syncPerformance.
