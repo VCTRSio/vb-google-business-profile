@@ -8,6 +8,9 @@ import * as ReactDOMClient from 'react-dom/client';
 // .get/.post/.delete resolve enveloped payloads — no real network, session-authed shape kept.
 const envelope = (data: unknown) => ({ data: { traceId: 't-1', status: 'success', data } });
 
+// Per-test override for the /gbp/reviews payload; null → the default single review.
+let reviewsOverride: any[] | null = null;
+
 const get = vi.fn(async (path: string) => {
   if (path === '/gbp/connections')
     return envelope({
@@ -23,7 +26,7 @@ const get = vi.fn(async (path: string) => {
     });
   if (path === '/gbp/reviews')
     return envelope({
-      reviews: [
+      reviews: reviewsOverride ?? [
         { id: 'rx1', reviewerDisplayName: 'Jane D', starRating: 5, comment: 'Great service', replyComment: null, reviewCreatedAt: '2026-07-13T00:00:00Z', replyUpdatedAt: null, locationId: 'lx1' },
       ],
     });
@@ -72,7 +75,7 @@ const host = {
     CardHeader: ({ children }: any) => React.createElement('div', null, children),
     CardContent: ({ children }: any) => React.createElement('div', null, children),
     CardTitle: ({ children }: any) => React.createElement('div', null, children),
-    Badge: ({ children }: any) => React.createElement('span', null, children),
+    Badge: ({ children, ['data-testid']: tid }: any) => React.createElement('span', { 'data-testid': tid }, children),
     Button: ({ children, onClick, disabled, ['data-testid']: tid }: any) =>
       React.createElement('button', { onClick, disabled, 'data-testid': tid }, children),
   },
@@ -94,6 +97,7 @@ beforeEach(() => {
   post.mockClear();
   del.mockClear();
   navigatedTo = '';
+  reviewsOverride = null;
 });
 
 describe('gbp esm entry', () => {
@@ -141,6 +145,25 @@ describe('gbp esm entry', () => {
     await waitFor(() => (post.mock.calls.some((c) => c[0] === '/gbp/connect') ? true : null));
     await waitFor(() => (navigatedTo ? true : null));
     expect(navigatedTo).toBe('https://accounts.google.com/o/oauth2/auth?x=1');
+    cleanup?.();
+  });
+
+  it('flags low-star unreplied reviews with a Needs attention badge', async () => {
+    reviewsOverride = [
+      { id: 'low1', reviewerDisplayName: 'Angry Al', starRating: 1, comment: 'Terrible', replyComment: null, reviewCreatedAt: '2026-07-12T00:00:00Z', replyUpdatedAt: null, locationId: 'lx1' },
+      { id: 'hi1', reviewerDisplayName: 'Happy Hal', starRating: 5, comment: 'Loved it', replyComment: null, reviewCreatedAt: '2026-07-13T00:00:00Z', replyUpdatedAt: null, locationId: 'lx1' },
+    ];
+
+    const el = document.createElement('div');
+    const cleanup = plugin.mount(el, host as any, { slug: 'vb-google-business-profile', route: '' });
+
+    const tab = await waitFor(() => el.querySelector('[data-testid="gbp-tab-reviews"]'));
+    (tab as HTMLButtonElement).dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+
+    await waitFor(() => (el.textContent?.includes('Angry Al') ? true : null));
+    const badges = el.querySelectorAll('[data-testid="gbp-low-star"]');
+    expect(badges.length).toBe(1);
+    expect(badges[0].textContent).toContain('Needs attention');
     cleanup?.();
   });
 

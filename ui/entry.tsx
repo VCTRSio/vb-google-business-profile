@@ -619,7 +619,13 @@ const plugin: PluginModule = {
                       R.createElement(
                         'div',
                         { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 } },
-                        R.createElement('span', { style: { fontSize: 14, fontWeight: 500 } }, review.reviewerDisplayName ?? 'Google User'),
+                        R.createElement(
+                          'span',
+                          { style: { display: 'inline-flex', alignItems: 'center', gap: 8 } },
+                          R.createElement('span', { style: { fontSize: 14, fontWeight: 500 } }, review.reviewerDisplayName ?? 'Google User'),
+                          (review.starRating >= 1 && review.starRating <= 2 && !review.replyComment) &&
+                            R.createElement(Badge, { variant: 'destructive', 'data-testid': 'gbp-low-star' }, 'Needs attention'),
+                        ),
                         R.createElement(RatingStars, { rating: review.starRating }),
                       ),
                       R.createElement('p', { style: { fontSize: 14, opacity: 0.8, margin: 0 } }, review.comment ?? 'No written review'),
