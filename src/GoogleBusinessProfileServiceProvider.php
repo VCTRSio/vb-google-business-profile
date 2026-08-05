@@ -40,6 +40,7 @@ class GoogleBusinessProfileServiceProvider implements PluginModule, ProvidesSche
         app()->singleton(GoogleOAuthClient::class);
         app()->singleton(GoogleBusinessProfileClient::class);
         app()->singleton(GbpSyncService::class);
+        app()->singleton(GbpDirectory::class);
     }
 
     public function navItems(): array
