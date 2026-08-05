@@ -27,11 +27,13 @@ React ESM UI + vitest.
 - All reads/writes tenant-scoped: `withoutGlobalScope(TenantScope::class)` + explicit
   `where('tenant_type'/'tenant_id')` (the plugin's established idiom).
 - `dist/` is rebuilt for the UI task but **NOT committed** (only `ui/` sources).
-- **Harness note:** the gbp tables are NOT in the core schema dump post-extraction, so
-  every new table-dependent test file MUST add `beforeEach(fn () => gbpRunMigrations());`
-  immediately after `require_once __DIR__.'/gbp_bootstrap.php';` (idempotent; mirrors
-  `GbpMigrationsTest`/`GbpRlsIsolationTest`). `GbpSyncTest` already carries this (pre-SDD
-  baseline fix). `GbpRatingTest` needs no tables and may omit it.
+- **Harness note (updated):** the gbp tables left the core schema dump on extraction, so
+  `scripts/test-in-app.sh` now **pre-migrates them into the restored DB (committed, before
+  pest)** via `php artisan migrate --realpath --path=/gbp-src/database/migrations`. New test
+  files therefore need **NO** per-test `gbpRunMigrations()` / `beforeEach` — the tables
+  pre-exist for both the owner and `app_user` connections. Do NOT add a `beforeEach`
+  migration hook: creating tables inside the test transaction hides them from the `app_user`
+  RLS connection the cron jobs use → an ACCESS EXCLUSIVE deadlock (a real hang this pass fixed).
 
 ---
 

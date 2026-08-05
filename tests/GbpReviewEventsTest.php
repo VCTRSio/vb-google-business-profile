@@ -14,9 +14,8 @@ use Vctrs\Plugins\VbGoogleBusinessProfile\Services\GbpSyncService;
 
 require_once __DIR__.'/gbp_bootstrap.php';
 
-// The gbp tables left the core schema dump when the plugin was extracted, so this
-// suite must create them directly (idempotent — mirrors GbpMigrationsTest).
-beforeEach(fn () => gbpRunMigrations());
+// The gbp tables are pre-migrated into the restored test DB by scripts/test-in-app.sh
+// (committed, before pest) — the plugin's tables left the core schema dump on extraction.
 
 function gbpEvConnection(): Connection
 {
@@ -38,7 +37,7 @@ function gbpEvLocation(Connection $c): Location
         'google_location_id' => 'loc-1', 'title' => 'Rooftop A', 'selected_for_sync' => true,
     ]);
 }
-function gbpFakeReviews(array $reviews): void
+function gbpEvFakeReviews(array $reviews): void
 {
     Http::fake(['mybusiness.googleapis.com/*' => Http::response(['reviews' => $reviews])]);
 }
@@ -51,7 +50,7 @@ const GBP_EV_ACTOR = '99999999-9999-9999-9999-999999999999';
 it('fires a low-star task + a feed event when a new 1-2 star review arrives', function () {
     Event::fake([FeedEventRequested::class, TaskRequested::class]);
     $loc = gbpEvLocation(gbpEvConnection());
-    gbpFakeReviews([['name' => '.../reviews/r1', 'reviewId' => 'r1', 'starRating' => 'ONE', 'comment' => 'Bad', 'reviewer' => ['displayName' => 'Jo']]]);
+    gbpEvFakeReviews([['name' => '.../reviews/r1', 'reviewId' => 'r1', 'starRating' => 'ONE', 'comment' => 'Bad', 'reviewer' => ['displayName' => 'Jo']]]);
 
     app(GbpSyncService::class)->syncReviews($loc->id, 'rooftop', PLUGIN_TEST_TENANT, GBP_EV_ACTOR);
 
@@ -65,7 +64,7 @@ it('fires a low-star task + a feed event when a new 1-2 star review arrives', fu
 it('fires only a feed event (no task) for a new 4-5 star review', function () {
     Event::fake([FeedEventRequested::class, TaskRequested::class]);
     $loc = gbpEvLocation(gbpEvConnection());
-    gbpFakeReviews([['name' => '.../reviews/r2', 'reviewId' => 'r2', 'starRating' => 'FIVE']]);
+    gbpEvFakeReviews([['name' => '.../reviews/r2', 'reviewId' => 'r2', 'starRating' => 'FIVE']]);
 
     app(GbpSyncService::class)->syncReviews($loc->id, 'rooftop', PLUGIN_TEST_TENANT);
 
@@ -76,7 +75,7 @@ it('fires only a feed event (no task) for a new 4-5 star review', function () {
 it('uses the system actor when no actor id is supplied (cron path)', function () {
     Event::fake([FeedEventRequested::class, TaskRequested::class]);
     $loc = gbpEvLocation(gbpEvConnection());
-    gbpFakeReviews([['name' => '.../reviews/r3', 'reviewId' => 'r3', 'starRating' => 'TWO']]);
+    gbpEvFakeReviews([['name' => '.../reviews/r3', 'reviewId' => 'r3', 'starRating' => 'TWO']]);
 
     app(GbpSyncService::class)->syncReviews($loc->id, 'rooftop', PLUGIN_TEST_TENANT);
 
@@ -100,7 +99,7 @@ it('does not re-fire events when an already-seen review is re-synced (idempotent
 it('stores the mapped star_rating from the Google enum', function () {
     Event::fake([FeedEventRequested::class, TaskRequested::class]);
     $loc = gbpEvLocation(gbpEvConnection());
-    gbpFakeReviews([['name' => '.../reviews/r5', 'reviewId' => 'r5', 'starRating' => 'FOUR']]);
+    gbpEvFakeReviews([['name' => '.../reviews/r5', 'reviewId' => 'r5', 'starRating' => 'FOUR']]);
 
     app(GbpSyncService::class)->syncReviews($loc->id, 'rooftop', PLUGIN_TEST_TENANT);
 

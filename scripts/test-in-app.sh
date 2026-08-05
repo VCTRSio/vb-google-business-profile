@@ -82,4 +82,5 @@ docker compose run --rm -T \
   app sh -c "rm -rf database/schema 2>/dev/null || true; \
              touch .env; \
              php artisan migrate --force --no-interaction >/dev/null 2>&1 || true; \
+             php artisan migrate --force --no-interaction --realpath --path=/gbp-src/database/migrations >/dev/null 2>&1 || true; \
              php -d memory_limit=1024M ./vendor/bin/pest $TARGET $EXTRA_ARGS"

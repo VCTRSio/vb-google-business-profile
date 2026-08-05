@@ -11,6 +11,9 @@ use Vctrs\Plugins\VbGoogleBusinessProfile\Services\GoogleBusinessProfileClient;
 
 require_once __DIR__.'/gbp_bootstrap.php';
 
+// The gbp tables are pre-migrated into the restored test DB by scripts/test-in-app.sh
+// (committed, before pest) — the plugin's tables left the core schema dump on extraction.
+
 /**
  * Extracted-plugin port of core tests/Feature/Plugins/GoogleBusinessProfileClientTest.php
  * — GoogleBusinessProfileClient's four API groups + GbpSyncService::getFreshAccessToken.
