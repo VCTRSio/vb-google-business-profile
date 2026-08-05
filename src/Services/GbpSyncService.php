@@ -7,6 +7,7 @@ namespace Vctrs\Plugins\VbGoogleBusinessProfile\Services;
 use App\Events\FeedEventRequested;
 use App\Events\TaskRequested;
 use App\Plugins\PluginSettings;
+use App\Support\EntityReferenceService;
 use App\Support\Scopes\TenantScope;
 use App\Support\SystemContext;
 use App\Support\TenantContext;
@@ -257,9 +258,12 @@ final class GbpSyncService
 
                 if ($existing !== null) {
                     $existing->forceFill($values)->save();
+                    $locationRow = $existing;
                 } else {
-                    Location::query()->withoutGlobalScope(TenantScope::class)->forceCreate($values);
+                    $locationRow = Location::query()->withoutGlobalScope(TenantScope::class)->forceCreate($values);
                 }
+
+                $this->linkLocationToRooftop($locationRow);
 
                 $recordsUpserted++;
             }
@@ -272,6 +276,29 @@ final class GbpSyncService
         } catch (Throwable $error) {
             $this->closeRunFailed($run, $error);
             throw $error;
+        }
+    }
+
+    /**
+     * Best-effort: materialize the de-facto join between a mirrored Google location and
+     * its rooftop tenant as an entity_references edge, so any sibling can discover a
+     * rooftop's GBP locations (forTarget('rooftop', tid)) without importing gbp models.
+     * Idempotent (unique 7-tuple index); guarded so a link failure never aborts the sync.
+     */
+    private function linkLocationToRooftop(Location $location): void
+    {
+        try {
+            app(EntityReferenceService::class)->link(
+                (string) $location->tenant_type,
+                (string) $location->tenant_id,
+                GbpRelation::LOCATION_SOURCE_TYPE,
+                (string) $location->id,
+                GbpRelation::ROOFTOP_TARGET_TYPE,
+                (string) $location->tenant_id,
+                GbpRelation::MIRRORS,
+            );
+        } catch (Throwable $e) {
+            report($e);
         }
     }
 
