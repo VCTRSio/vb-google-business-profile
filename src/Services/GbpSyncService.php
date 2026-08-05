@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Vctrs\Plugins\VbGoogleBusinessProfile\Services;
 
+use App\Events\FeedEventRequested;
+use App\Events\TaskRequested;
 use App\Plugins\PluginSettings;
 use App\Support\Scopes\TenantScope;
 use App\Support\SystemContext;
+use App\Support\TenantContext;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Crypt;
 use RuntimeException;
@@ -17,6 +20,8 @@ use Vctrs\Plugins\VbGoogleBusinessProfile\Models\OauthState;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\PerformanceMetric;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\Review;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\SyncRun;
+use Vctrs\Plugins\VbGoogleBusinessProfile\Support\GbpRating;
+use Vctrs\Plugins\VbGoogleBusinessProfile\Support\GbpRelation;
 
 /**
  * Orchestrates Google Business Profile syncs (locations, reviews, reporting).
@@ -319,6 +324,8 @@ final class GbpSyncService
                     ->where('google_review_id', $googleReviewId)
                     ->first();
 
+                $rating = GbpRating::fromGoogle($review['starRating'] ?? null);
+
                 $values = [
                     'tenant_type' => $location->tenant_type,
                     'tenant_id' => $location->tenant_id,
@@ -327,7 +334,7 @@ final class GbpSyncService
                     'google_review_id' => $googleReviewId,
                     'reviewer_display_name' => $review['reviewer']['displayName'] ?? null,
                     'reviewer_profile_photo_url' => $review['reviewer']['profilePhotoUrl'] ?? null,
-                    'star_rating' => (int) ($review['starRating'] ?? 0),
+                    'star_rating' => $rating,
                     'comment' => $review['comment'] ?? null,
                     'review_created_at' => $this->toDate($review['createTime'] ?? null),
                     'review_updated_at' => $this->toDate($review['updateTime'] ?? null),
@@ -340,7 +347,8 @@ final class GbpSyncService
                 if ($existing !== null) {
                     $existing->forceFill($values)->save();
                 } else {
-                    Review::query()->withoutGlobalScope(TenantScope::class)->forceCreate($values);
+                    $created = Review::query()->withoutGlobalScope(TenantScope::class)->forceCreate($values);
+                    $this->fireReputationEvents($created, $location, $rating, $actorId);
                 }
 
                 $recordsUpserted++;
@@ -355,6 +363,61 @@ final class GbpSyncService
         } catch (Throwable $error) {
             $this->closeRunFailed($run, $error);
             throw $error;
+        }
+    }
+
+    /**
+     * Best-effort reputation events for a newly-inserted review (never fired on re-sync
+     * of an already-seen review, so it is idempotent). A feed event for every new review;
+     * an additional high-priority TaskRequested for a 1-2 star review. Guarded — an
+     * outbox/feed failure never aborts the sync.
+     */
+    private function fireReputationEvents(Review $review, Location $location, int $rating, ?string $actorId): void
+    {
+        $tt = (string) $location->tenant_type;
+        $tid = (string) $location->tenant_id;
+        $actor = ($actorId !== null && $actorId !== '') ? $actorId : TenantContext::SYSTEM_ACTOR;
+        $actorType = ($actorId !== null && $actorId !== '') ? 'user' : 'system';
+        $isLowStar = $rating >= 1 && $rating <= 2;
+        $starLabel = $rating >= 1 ? $rating.'★' : 'unrated';
+        $title = (string) $location->title;
+
+        try {
+            event(new FeedEventRequested(
+                tenantType: $tt,
+                tenantId: $tid,
+                actorType: $actorType,
+                actorId: $actor,
+                sourceType: GbpRelation::REVIEW_SOURCE_TYPE,
+                sourceId: (string) $review->id,
+                pluginNamespace: GbpRelation::PLUGIN_NAMESPACE,
+                eventType: $isLowStar ? GbpRelation::FEED_REVIEW_LOW_STAR : GbpRelation::FEED_REVIEW_RECEIVED,
+                summary: "New {$starLabel} Google review at {$title}",
+                priority: $isLowStar ? 'high' : 'normal',
+                detailPayload: [
+                    'rating' => $rating,
+                    'location_id' => (string) $location->id,
+                    'google_review_id' => (string) $review->google_review_id,
+                ],
+            ));
+
+            if ($isLowStar) {
+                $reviewer = ($review->reviewer_display_name !== null && $review->reviewer_display_name !== '')
+                    ? $review->reviewer_display_name : 'A Google user';
+                $excerpt = ($review->comment !== null && $review->comment !== '')
+                    ? ' — "'.mb_strimwidth((string) $review->comment, 0, 140, '…').'"' : '';
+                event(new TaskRequested(
+                    pluginNamespace: GbpRelation::PLUGIN_NAMESPACE,
+                    tenantType: $tt,
+                    tenantId: $tid,
+                    requestedBy: $actor,
+                    title: "Respond to {$rating}★ Google review at {$title}",
+                    description: "{$reviewer} left a {$rating}★ review{$excerpt}",
+                    priority: 'high',
+                ));
+            }
+        } catch (Throwable $e) {
+            report($e);
         }
     }
 

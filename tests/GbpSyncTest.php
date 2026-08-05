@@ -2,8 +2,11 @@
 
 declare(strict_types=1);
 
+use App\Events\FeedEventRequested;
+use App\Events\TaskRequested;
 use App\Plugins\PluginSettings;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\Connection;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\Location;
@@ -234,6 +237,7 @@ it('writes a failed run and re-throws when the locations fetch errors', function
 // ── syncReviews ──────────────────────────────────────────────────────────────
 
 it('upserts reviews, stamps timestamps, and writes a success run', function () {
+    Event::fake([FeedEventRequested::class, TaskRequested::class]);
     $connection = gbpSyncConnection();
     $location = gbpSyncLocation($connection);
 
@@ -263,7 +267,7 @@ it('upserts reviews, stamps timestamps, and writes a success run', function () {
     $r1 = Review::withoutTenantScope()->where('google_review_id', 'rev-1')->firstOrFail();
     expect($r1->reviewer_display_name)->toBe('Jane')
         ->and($r1->reviewer_profile_photo_url)->toBe('https://img.example/j.png')
-        ->and($r1->star_rating)->toBe(0) // 'FIVE' is not numeric → parseInt-equivalent 0
+        ->and($r1->star_rating)->toBe(5) // 'FIVE' enum → mapped 5 (was the (int)-cast 0 bug)
         ->and($r1->comment)->toBe('Great service')
         ->and($r1->reply_comment)->toBe('Thanks!')
         ->and($r1->review_created_at)->not->toBeNull()
@@ -274,7 +278,7 @@ it('upserts reviews, stamps timestamps, and writes a success run', function () {
 
     // Second review: no reviewId → last path segment of name.
     $r2 = Review::withoutTenantScope()->where('google_review_id', 'rev-2')->firstOrFail();
-    expect($r2->star_rating)->toBe(0)
+    expect($r2->star_rating)->toBe(3) // 'THREE' enum → mapped 3
         ->and($r2->reviewer_display_name)->toBeNull();
 
     $location->refresh();
@@ -291,6 +295,7 @@ it('upserts reviews, stamps timestamps, and writes a success run', function () {
 });
 
 it('re-syncing reviews updates the existing row rather than duplicating', function () {
+    Event::fake([FeedEventRequested::class, TaskRequested::class]);
     $connection = gbpSyncConnection();
     $location = gbpSyncLocation($connection);
 
