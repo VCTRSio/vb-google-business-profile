@@ -2,6 +2,22 @@
 
 All notable changes to Google Business Profile are documented here.
 
+## [1.1.1] - 2026-08-05
+
+### Fixed
+- Concurrent review double-insert / double-fire — a cron sync and a manual sync of
+  the same location could both see a review as new, both insert it, and both fire
+  its `FeedEventRequested` / `TaskRequested` events. Reviews now carry a unique
+  `(tenant_id, google_review_id)` index, and `syncReviews` upserts atomically
+  (`firstOrCreate`), firing the reputation events only for the call that actually
+  created the row (`wasRecentlyCreated`) — so a raced review is stored once and its
+  events fire once.
+
+### Changed
+- `scripts/test-in-app.sh` now fails loudly on a genuine plugin-migration error
+  instead of swallowing it (`|| true` removed from the plugin pre-migrate step); an
+  already-applied, idempotent re-run still exits success.
+
 ## [1.1.0] - 2026-08-05
 
 ### Added

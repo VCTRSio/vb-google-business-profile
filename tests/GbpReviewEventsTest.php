@@ -96,6 +96,24 @@ it('does not re-fire events when an already-seen review is re-synced (idempotent
     Event::assertDispatchedTimes(FeedEventRequested::class, 1);
 });
 
+it('inserts one row and fires events once when the same review is synced twice (atomic dedup)', function () {
+    Event::fake([FeedEventRequested::class, TaskRequested::class]);
+    $loc = gbpEvLocation(gbpEvConnection());
+    Http::fake(['mybusiness.googleapis.com/*' => Http::sequence()
+        ->push(['reviews' => [['name' => '.../reviews/dup', 'reviewId' => 'dup', 'starRating' => 'ONE', 'comment' => 'Bad']]])
+        ->push(['reviews' => [['name' => '.../reviews/dup', 'reviewId' => 'dup', 'starRating' => 'ONE', 'comment' => 'Bad']]])]);
+
+    app(GbpSyncService::class)->syncReviews($loc->id, 'rooftop', PLUGIN_TEST_TENANT);
+    app(GbpSyncService::class)->syncReviews($loc->id, 'rooftop', PLUGIN_TEST_TENANT);
+
+    // Exactly one persisted review row for the (tenant, google_review_id) pair …
+    expect(\Vctrs\Plugins\VbGoogleBusinessProfile\Models\Review::withoutTenantScope()
+        ->where('tenant_id', PLUGIN_TEST_TENANT)->where('google_review_id', 'dup')->count())->toBe(1);
+    // … and its reputation events fired exactly once.
+    Event::assertDispatchedTimes(FeedEventRequested::class, 1);
+    Event::assertDispatchedTimes(TaskRequested::class, 1);
+});
+
 it('stores the mapped star_rating from the Google enum', function () {
     Event::fake([FeedEventRequested::class, TaskRequested::class]);
     $loc = gbpEvLocation(gbpEvConnection());

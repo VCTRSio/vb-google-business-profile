@@ -345,12 +345,6 @@ final class GbpSyncService
                 $name = (string) ($review['name'] ?? '');
                 $googleReviewId = $review['reviewId'] ?? (GoogleBusinessProfileClient::parseLocationId($name) ?: $name);
 
-                $existing = Review::query()->withoutGlobalScope(TenantScope::class)
-                    ->where('tenant_type', $location->tenant_type)
-                    ->where('tenant_id', $location->tenant_id)
-                    ->where('google_review_id', $googleReviewId)
-                    ->first();
-
                 $rating = GbpRating::fromGoogle($review['starRating'] ?? null);
 
                 $values = [
@@ -371,11 +365,27 @@ final class GbpSyncService
                     'last_synced_at' => now(),
                 ];
 
-                if ($existing !== null) {
-                    $existing->forceFill($values)->save();
+                // Atomic dedup keyed on the (tenant_id, google_review_id) unique index.
+                // firstOrCreate → createOrFirst catches a concurrent insert's unique
+                // violation (in a savepoint) and re-selects the winner's row, so a
+                // racing cron + manual sync can never double-insert. wasRecentlyCreated
+                // is true ONLY for the call that actually inserted the row, so the
+                // reputation events fire exactly once regardless of the race.
+                $reviewRow = Review::query()->withoutGlobalScope(TenantScope::class)->firstOrCreate(
+                    [
+                        'tenant_type' => $location->tenant_type,
+                        'tenant_id' => $location->tenant_id,
+                        'google_review_id' => $googleReviewId,
+                    ],
+                    $values,
+                );
+
+                if ($reviewRow->wasRecentlyCreated) {
+                    $this->fireReputationEvents($reviewRow, $location, $rating, $actorId);
                 } else {
-                    $created = Review::query()->withoutGlobalScope(TenantScope::class)->forceCreate($values);
-                    $this->fireReputationEvents($created, $location, $rating, $actorId);
+                    // Already present (or lost the insert race): refresh the mirrored
+                    // fields without re-firing events (preserves re-sync update behavior).
+                    $reviewRow->forceFill($values)->save();
                 }
 
                 $recordsUpserted++;

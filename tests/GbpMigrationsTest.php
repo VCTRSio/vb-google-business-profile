@@ -1,6 +1,9 @@
 <?php
 
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 require_once __DIR__.'/gbp_bootstrap.php';
 
@@ -47,6 +50,53 @@ it('creates all six gbp tables with expected key columns', function () {
     expect(Schema::hasColumns('google_business_profile_sync_runs', [
         'sync_type', 'status', 'records_fetched', 'records_upserted', 'error_details_json',
     ]))->toBeTrue();
+});
+
+it('creates the unique (tenant_id, google_review_id) index on the reviews table', function () {
+    gbpRunMigrations();
+
+    $idx = DB::selectOne(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = ? AND indexname = ?",
+        ['google_business_profile_reviews', 'google_business_profile_reviews_tenant_review_unique'],
+    );
+
+    expect($idx)->not->toBeNull();
+    expect($idx->indexdef)->toContain('UNIQUE');
+    expect($idx->indexdef)->toContain('tenant_id');
+    expect($idx->indexdef)->toContain('google_review_id');
+});
+
+it('rejects a duplicate (tenant_id, google_review_id) review at the database level', function () {
+    gbpRunMigrations();
+
+    // Runs on the default superuser connection (RLS bypassed), so the ONLY thing that
+    // can reject the second insert is the unique index. The duplicate insert is wrapped
+    // in a nested transaction (savepoint) so the violation rolls back to the savepoint
+    // instead of poisoning the surrounding DatabaseTransactions transaction.
+    $tenantId = (string) Str::uuid();
+    $locationId = (string) Str::uuid();
+
+    $insert = fn () => DB::table('google_business_profile_reviews')->insert([
+        'id' => (string) Str::uuid(),
+        'tenant_type' => 'rooftop',
+        'tenant_id' => $tenantId,
+        'location_id' => $locationId,
+        'google_review_resource_name' => 'accounts/a/locations/l/reviews/dup',
+        'google_review_id' => 'dup-review-1',
+        'star_rating' => 5,
+        'raw_json' => '{}',
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    $insert();
+
+    expect(fn () => DB::transaction($insert))
+        ->toThrow(UniqueConstraintViolationException::class);
+
+    // Clean up the seeded row (default connection is not wrapped for this raw table? —
+    // DatabaseTransactions rolls back the outer transaction, but delete defensively).
+    DB::table('google_business_profile_reviews')->where('tenant_id', $tenantId)->delete();
 });
 
 it('applies the fail-closed tenant_isolation policy + FORCE on every gbp table', function () {
