@@ -28,7 +28,7 @@ return new class extends Migration
     {
         if (Schema::hasTable(self::T) && Schema::hasColumn(self::T, 'oauth_connection_id')) {
             Schema::table(self::T, function (Blueprint $t) {
-                $t->dropIndex([self::T.'_oauth_connection_id_index']);
+                $t->dropIndex(['oauth_connection_id']);
                 $t->dropColumn('oauth_connection_id');
             });
         }
