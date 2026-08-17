@@ -162,6 +162,32 @@ if (! function_exists('gbpInstallSignedAndBoot')) {
     }
 }
 
+if (! function_exists('gbpMakeConnection')) {
+    /**
+     * Seed an active connection with Crypt-encrypted tokens and a future
+     * access_token_expires_at (never near expiry, so the sync methods use the
+     * stored token without a refresh round-trip). Copies the exact fixture
+     * GbpSyncTest builds via its gbpSyncConnection() helper. (Task 5 rewrites
+     * this helper for the OAuth swap.)
+     */
+    function gbpMakeConnection(string $userId): \Vctrs\Plugins\VbGoogleBusinessProfile\Models\Connection
+    {
+        return \Vctrs\Plugins\VbGoogleBusinessProfile\Models\Connection::withoutTenantScope()->create([
+            'tenant_type' => 'rooftop',
+            'tenant_id' => PLUGIN_TEST_TENANT,
+            'google_account_resource_name' => 'accounts/acc-1',
+            'google_account_id' => 'acc-1',
+            'google_account_name' => 'Test Account',
+            'granted_scopes_json' => [],
+            'access_token_encrypted' => \Illuminate\Support\Facades\Crypt::encryptString('stored-access-token'),
+            'refresh_token_encrypted' => \Illuminate\Support\Facades\Crypt::encryptString('stored-refresh-token'),
+            'access_token_expires_at' => now()->addHour(),
+            'status' => 'active',
+            'connected_by' => $userId,
+        ]);
+    }
+}
+
 if (! function_exists('gbpFeatureUser')) {
     /**
      * Feature-test setup: create a user with the given plugin permissions in

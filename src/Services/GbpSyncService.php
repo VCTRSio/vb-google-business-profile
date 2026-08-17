@@ -6,7 +6,9 @@ namespace Vctrs\Plugins\VbGoogleBusinessProfile\Services;
 
 use App\Events\FeedEventRequested;
 use App\Events\TaskRequested;
+use App\Models\IntegrationRun;
 use App\Plugins\PluginSettings;
+use App\Support\Integration\IntegrationRunRecorder;
 use App\Support\EntityReferenceService;
 use App\Support\Scopes\TenantScope;
 use App\Support\SystemContext;
@@ -37,6 +39,13 @@ final class GbpSyncService
      * Refresh a token this many seconds before its recorded expiry.
      */
     private const REFRESH_SKEW_SECONDS = 5 * 60;
+
+    /** Integration Fabric cadences (seconds) — arm expected_next_at for the Health Monitor. */
+    private const CADENCE_LOCATIONS_SECONDS = 6 * 3600;   // 21600
+
+    private const CADENCE_REVIEWS_SECONDS = 3600;         // 1h
+
+    private const CADENCE_PERFORMANCE_SECONDS = 24 * 3600; // 86400
 
     /**
      * Daily performance metrics fetched per location (ports service.ts:26
@@ -220,6 +229,17 @@ final class GbpSyncService
             'triggered_by' => $actorId,
         ]);
 
+        // Open the fabric run under the connection's own tenant (mirrors the
+        // PluginSettings resolution above) so BelongsToTenant auto-stamps the
+        // correct tenant regardless of the ambient context (cron SystemContext /
+        // connect callback / request TenantContext / bare service tests).
+        $fabric = SystemContext::runAsTenant(
+            $connection->tenant_type,
+            $connection->tenant_id,
+            fn (): IntegrationRun => app(IntegrationRunRecorder::class)
+                ->start('gbp_locations_sync', (string) $connection->id, $actorId ?? 'schedule'),
+        );
+
         try {
             $locations = $this->client->listLocations($accessToken, $connection->google_account_resource_name);
 
@@ -272,9 +292,12 @@ final class GbpSyncService
 
             $this->closeRunSuccess($run, count($locations), $recordsUpserted);
 
+            $fabric->succeed(['locationsSynced' => count($locations)], self::CADENCE_LOCATIONS_SECONDS);
+
             return ['runId' => $run->id, 'locationsSynced' => count($locations)];
         } catch (Throwable $error) {
             $this->closeRunFailed($run, $error);
+            $fabric->fail($error, self::CADENCE_LOCATIONS_SECONDS);
             throw $error;
         }
     }
@@ -331,6 +354,14 @@ final class GbpSyncService
             'sync_type' => 'reviews',
             'triggered_by' => $actorId,
         ]);
+
+        // Fabric run under the location's own tenant (see syncLocations note).
+        $fabric = SystemContext::runAsTenant(
+            $location->tenant_type,
+            $location->tenant_id,
+            fn (): IntegrationRun => app(IntegrationRunRecorder::class)
+                ->start('gbp_reviews_sync', (string) $location->id, $actorId ?? 'schedule'),
+        );
 
         try {
             $reviews = $this->client->listReviews(
@@ -396,9 +427,12 @@ final class GbpSyncService
 
             $this->closeRunSuccess($run, count($reviews), $recordsUpserted);
 
+            $fabric->succeed(['reviewsSynced' => count($reviews)], self::CADENCE_REVIEWS_SECONDS);
+
             return ['runId' => $run->id, 'reviewsSynced' => count($reviews)];
         } catch (Throwable $error) {
             $this->closeRunFailed($run, $error);
+            $fabric->fail($error, self::CADENCE_REVIEWS_SECONDS);
             throw $error;
         }
     }
@@ -490,6 +524,14 @@ final class GbpSyncService
             'triggered_by' => $actorId,
         ]);
 
+        // Fabric run under the location's own tenant (see syncLocations note).
+        $fabric = SystemContext::runAsTenant(
+            $location->tenant_type,
+            $location->tenant_id,
+            fn (): IntegrationRun => app(IntegrationRunRecorder::class)
+                ->start('gbp_performance_sync', (string) $location->id, $actorId ?? 'schedule'),
+        );
+
         try {
             $series = $this->client->fetchMultiDailyMetrics(
                 $accessToken,
@@ -562,9 +604,12 @@ final class GbpSyncService
 
             $this->closeRunSuccess($run, $recordsUpserted, $recordsUpserted);
 
+            $fabric->succeed(['metricRowsSynced' => $recordsUpserted], self::CADENCE_PERFORMANCE_SECONDS);
+
             return ['runId' => $run->id, 'metricRowsSynced' => $recordsUpserted];
         } catch (Throwable $error) {
             $this->closeRunFailed($run, $error);
+            $fabric->fail($error, self::CADENCE_PERFORMANCE_SECONDS);
             throw $error;
         }
     }
