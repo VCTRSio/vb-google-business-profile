@@ -1,6 +1,22 @@
 # Handoff — gbp Integration Fabric + core-OAuth adoption (v1.2.0)
 
-**Status: READY-TO-RELEASE (halted). Not merged, pushed, tagged, or published.**
+**Status: RELEASED 2026-08-17.** Merged to `main` (`f355bed`), pushed, tagged `v1.2.0`,
+angus-signed by CI, published to the marketplace. Owner authorized release in-session
+(gbp only; signed + authored by Angus Fox).
+
+Release facts: GitHub Release `v1.2.0` (CI run 32068495712, angus-signed, `keyId angusfox-ed25519-2026`);
+artifact `vb-google-business-profile-1.2.0.zip` sha256 `1d90604aa2dd7c140ab1bf283a901e47b32f03746a2595f75e9a5f0e2d7c9a48`,
+`tools/verify.php` rc=0 vs angus pubkey; marketplace-repository manifest patched + `validate.php` PASS
++ pushed (`ab0e6b5`). Acceptance PASS end-to-end: a live vctrbase runtime's `RemoteRegistry` discovered
+v1.2.0 (author Angus Fox) from the live marketplace, downloaded the artifact (digest match), and
+`ArtifactSigning::verifyBytes` verified the signature against the trusted angus key. Newly-installed
+instances are compatible (origin/master core `f7ad1f7` carries the Fabric + OAuth seams).
+
+---
+
+_Original ready-to-release handoff below (retained for the record)._
+
+**Status at build time: READY-TO-RELEASE (halted).**
 
 Branch `feat/integration-fabric-oauth-adoption` @ `d5dc575` (base `d36ec69` = `main`/`origin` @ v1.1.1).
 Spec: `docs/superpowers/specs/2026-08-17-integration-fabric-oauth-adoption-design.md` ·
