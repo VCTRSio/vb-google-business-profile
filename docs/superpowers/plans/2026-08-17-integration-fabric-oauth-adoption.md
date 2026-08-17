@@ -14,6 +14,14 @@
 - **Implementer = fable 5; reviewer = Opus 4.8** for every task (owner house rule — never Sonnet for either role).
 - Test harness: `bash scripts/test-in-app.sh [path]` from the plugin repo root. It mounts the throwaway `../../vctrbase-php-gbp-test` worktree, which MUST sit on core **`f7ad1f7`** (has the Fabric + OAuth seams). **Preflight (before Task 2 — done once by the orchestrator):** `git -C /home/carmelo/Work/VCTRS/vctrbase-php worktree remove --force /home/carmelo/Work/VCTRS/vctrbase-php-gbp-test && git -C /home/carmelo/Work/VCTRS/vctrbase-php worktree add --detach /home/carmelo/Work/VCTRS/vctrbase-php-gbp-test f7ad1f7`. Plugin tables are pre-migrated COMMITTED before Pest — never add a `beforeEach` migration hook (app_user RLS CREATE-TABLE deadlock).
 - Plugin test files live at `tests/<File>.php` and are synced into the worktree at `tests/Feature/Plugins/VbGoogleBusinessProfile/<File>.php`. Run one file with `bash scripts/test-in-app.sh tests/Feature/Plugins/VbGoogleBusinessProfile/<File>.php`; run all with `bash scripts/test-in-app.sh`.
+- **This work runs from a git worktree** (`.claude/worktrees/vigilant-lederberg-744f4c`), which is deeper than the harness's relative path math expects, so you MUST pass absolute env overrides on every harness run:
+  ```bash
+  MAIN=/home/carmelo/Work/VCTRS/vctrbase-php \
+  WT=/home/carmelo/Work/VCTRS/vctrbase-php-gbp-test \
+  KEYDIR=/home/carmelo/Work/VCTRS/.plugin-signing-keys \
+  bash scripts/test-in-app.sh [target]
+  ```
+  Baseline confirmed green at plan time: **131 passed / 604 assertions** against core `f7ad1f7`. Docker compose is already up in `vctrbase-php`.
 - Full gate before "done": whole plugin Pest suite (incl. `SignedInstallBootTest` + `SigningByteCompatTest`) + `npm run build` + vitest, all green.
 - No secret/token material may enter `integration_runs.stats`, `error_message`, logs, or URLs.
 - Ship **v1.2.0**. HALT at READY-TO-RELEASE — do NOT merge to main, push, tag, or publish.
