@@ -52,6 +52,12 @@ it('creates all six gbp tables with expected key columns', function () {
     ]))->toBeTrue();
 });
 
+it('adds a nullable oauth_connection_id column to the connections table', function () {
+    gbpRunMigrations();
+
+    expect(Schema::hasColumn('google_business_profile_connections', 'oauth_connection_id'))->toBeTrue();
+});
+
 it('creates the unique (tenant_id, google_review_id) index on the reviews table', function () {
     gbpRunMigrations();
 

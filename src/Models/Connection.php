@@ -2,9 +2,11 @@
 
 namespace Vctrs\Plugins\VbGoogleBusinessProfile\Models;
 
+use App\Models\OAuthConnection;
 use App\Support\Concerns\BelongsToTenant;
 use App\Support\Concerns\HasStringUuid;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
 
@@ -12,6 +14,7 @@ use Illuminate\Support\Carbon;
  * @property string $id
  * @property string $tenant_type
  * @property string $tenant_id
+ * @property string|null $oauth_connection_id
  * @property string $google_account_resource_name
  * @property string $google_account_id
  * @property string|null $google_account_name
@@ -49,5 +52,11 @@ class Connection extends Model
     public function locations(): HasMany
     {
         return $this->hasMany(Location::class, 'connection_id');
+    }
+
+    /** @return BelongsTo<OAuthConnection, $this> */
+    public function oauthConnection(): BelongsTo
+    {
+        return $this->belongsTo(OAuthConnection::class, 'oauth_connection_id');
     }
 }
