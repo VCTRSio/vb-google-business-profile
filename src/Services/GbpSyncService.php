@@ -7,19 +7,19 @@ namespace Vctrs\Plugins\VbGoogleBusinessProfile\Services;
 use App\Events\FeedEventRequested;
 use App\Events\TaskRequested;
 use App\Models\IntegrationRun;
+use App\Models\OAuthConnection;
 use App\Plugins\PluginSettings;
 use App\Support\Integration\IntegrationRunRecorder;
 use App\Support\EntityReferenceService;
+use App\Support\OAuth\OAuthConnectionManager;
 use App\Support\Scopes\TenantScope;
 use App\Support\SystemContext;
 use App\Support\TenantContext;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Crypt;
 use RuntimeException;
 use Throwable;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\Connection;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\Location;
-use Vctrs\Plugins\VbGoogleBusinessProfile\Models\OauthState;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\PerformanceMetric;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\Review;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\SyncRun;
@@ -29,17 +29,12 @@ use Vctrs\Plugins\VbGoogleBusinessProfile\Support\GbpRelation;
 /**
  * Orchestrates Google Business Profile syncs (locations, reviews, reporting).
  *
- * Task 2 lands only getFreshAccessToken (ports service.ts::
- * getFreshGoogleBusinessProfileAccessToken); the sync methods that consume it
- * land in Task 4.
+ * Token storage and refresh live on the core OAuth subsystem: each gbp Connection
+ * references an App\Models\OAuthConnection grant and getFreshAccessToken delegates
+ * to the core OAuthConnectionManager.
  */
 final class GbpSyncService
 {
-    /**
-     * Refresh a token this many seconds before its recorded expiry.
-     */
-    private const REFRESH_SKEW_SECONDS = 5 * 60;
-
     /** Integration Fabric cadences (seconds) — arm expected_next_at for the Health Monitor. */
     private const CADENCE_LOCATIONS_SECONDS = 6 * 3600;   // 21600
 
@@ -64,59 +59,20 @@ final class GbpSyncService
     ];
 
     public function __construct(
-        private readonly GoogleOAuthClient $oauth,
         private readonly GoogleBusinessProfileClient $client,
     ) {}
 
     /**
-     * Atomically consume an oauth_state by its opaque token.
+     * After a grant's tokens are stored on the core OAuthConnection, discover the
+     * Google accounts the token can manage and upsert one thin gbp Connection per
+     * account, each referencing the grant. Token storage lives on the OAuthConnection.
      *
-     * Ports service.ts::consumeGoogleBusinessProfileOauthState (36): fetch the row
-     * that is unconsumed AND unexpired; if found, stamp consumed_at (mirrors
-     * markGoogleBusinessProfileOauthStateConsumed, tenant-scoped by the row's own
-     * tenant) and return it; otherwise null. The SELECT is tenant-unscoped because
-     * the public callback runs with no tenant context — the state token itself is
-     * the capability and the row carries the tenant it belongs to.
-     */
-    public function consumeOauthState(string $state): ?OauthState
-    {
-        // QOL DIVERGENCE (#6): public callback, no tenant context — the token IS the
-        // capability. Bypass fail-closed RLS for both the lookup and the consume-write.
-        return SystemContext::runUnscoped(function () use ($state) {
-            /** @var OauthState|null $record */
-            $record = OauthState::query()->withoutGlobalScope(TenantScope::class)
-                ->where('state', $state)
-                ->whereNull('consumed_at')
-                ->where('expires_at', '>', now())
-                ->first();
-
-            if ($record === null) {
-                return null;
-            }
-
-            $record->forceFill(['consumed_at' => now()])->save();
-
-            return $record;
-        });
-    }
-
-    /**
-     * Discover the token's Google accounts and upsert one connection per account.
-     *
-     * Ports service.ts::upsertGoogleBusinessProfileConnections (95): list the
-     * accounts the access token can manage, Crypt-encrypt the token pair, and for
-     * each account upsert on (tenant, google_account_id) — updating an existing
-     * row's tokens/metadata + re-activating it, or inserting a fresh active
-     * connection. Returns the affected connections (one per account).
-     *
-     * @param  array{tenantId: string, tenantType: string, userId: string, accessToken: string, refreshToken: string, accessTokenExpiresAt: ?\DateTimeInterface, grantedScopes: list<string>}  $input
      * @return list<Connection>
      */
-    public function upsertConnections(array $input): array
+    public function createConnectionsForGrant(OAuthConnection $oauth, string $userId): array
     {
-        $accounts = $this->client->listAccounts($input['accessToken']);
-        $encryptedAccessToken = Crypt::encryptString($input['accessToken']);
-        $encryptedRefreshToken = Crypt::encryptString($input['refreshToken']);
+        $accessToken = app(OAuthConnectionManager::class)->accessToken($oauth);
+        $accounts = $this->client->listAccounts($accessToken);
 
         $rows = [];
 
@@ -125,20 +81,18 @@ final class GbpSyncService
 
             /** @var Connection|null $existing */
             $existing = Connection::query()->withoutGlobalScope(TenantScope::class)
-                ->where('tenant_type', $input['tenantType'])
-                ->where('tenant_id', $input['tenantId'])
+                ->where('tenant_type', $oauth->tenant_type)
+                ->where('tenant_id', $oauth->tenant_id)
                 ->where('google_account_id', $googleAccountId)
                 ->first();
 
             $values = [
+                'oauth_connection_id' => $oauth->id,
                 'google_account_resource_name' => $account['name'] ?? '',
                 'google_account_name' => $account['accountName'] ?? null,
-                'granted_scopes_json' => $input['grantedScopes'],
-                'access_token_encrypted' => $encryptedAccessToken,
-                'refresh_token_encrypted' => $encryptedRefreshToken,
-                'access_token_expires_at' => $input['accessTokenExpiresAt'],
+                'granted_scopes_json' => $oauth->scopes,
                 'status' => 'active',
-                'connected_by' => $input['userId'],
+                'connected_by' => $userId,
             ];
 
             if ($existing !== null) {
@@ -149,8 +103,8 @@ final class GbpSyncService
             }
 
             $rows[] = Connection::query()->withoutGlobalScope(TenantScope::class)->forceCreate(array_merge($values, [
-                'tenant_type' => $input['tenantType'],
-                'tenant_id' => $input['tenantId'],
+                'tenant_type' => $oauth->tenant_type,
+                'tenant_id' => $oauth->tenant_id,
                 'google_account_id' => $googleAccountId,
             ]));
         }
@@ -159,10 +113,11 @@ final class GbpSyncService
     }
 
     /**
-     * Return a usable access token for the connection, refreshing + re-persisting
-     * the stored tokens when the current one is within 5 minutes of expiry.
+     * A usable access token for the connection's OAuth grant. Refresh-if-stale +
+     * recording the oauth_token_refresh Integration Fabric run is handled by the core
+     * OAuthConnectionManager.
      *
-     * @throws RuntimeException when the connection is not active
+     * @throws RuntimeException when the connection is inactive or has no grant
      */
     public function getFreshAccessToken(Connection $connection): string
     {
@@ -170,26 +125,12 @@ final class GbpSyncService
             throw new RuntimeException('Google Business Profile connection is not active');
         }
 
-        $expiresAt = $connection->access_token_expires_at;
-        $needsRefresh = $expiresAt !== null
-            && $expiresAt->getTimestamp() - now()->getTimestamp() < self::REFRESH_SKEW_SECONDS;
-
-        if (! $needsRefresh) {
-            return Crypt::decryptString($connection->access_token_encrypted);
+        $oauth = $connection->oauthConnection;
+        if ($oauth === null) {
+            throw new RuntimeException('Google Business Profile connection has no OAuth grant');
         }
 
-        $refreshToken = Crypt::decryptString($connection->refresh_token_encrypted);
-        $refreshed = $this->oauth->refreshToken($refreshToken);
-
-        $nextAccessToken = $refreshed['access_token'];
-        $nextRefreshToken = $refreshed['refresh_token'] ?? $refreshToken;
-
-        $connection->access_token_encrypted = Crypt::encryptString($nextAccessToken);
-        $connection->refresh_token_encrypted = Crypt::encryptString($nextRefreshToken);
-        $connection->access_token_expires_at = now()->addSeconds($refreshed['expires_in']);
-        $connection->save();
-
-        return $nextAccessToken;
+        return app(OAuthConnectionManager::class)->accessToken($oauth);
     }
 
     /**

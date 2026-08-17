@@ -68,7 +68,8 @@ Route::middleware(['web', 'session-api'])
     });
 
 // Google's OAuth redirect target. PUBLIC — web+auth only, NO tenant middleware:
-// the tenant is resolved from the oauth_state row inside the controller.
+// the tenant is resolved from the persisted oauth_authorization_requests row
+// inside OAuthConnectionManager::handleCallback().
 Route::middleware(['web', 'auth'])
     ->get('/integrations/google-business-profile/callback', [OauthController::class, 'callback'])
     ->name('gbp.oauth.callback');

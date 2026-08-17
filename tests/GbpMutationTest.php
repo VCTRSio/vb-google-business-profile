@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use App\Plugins\PluginSettings;
-use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\Connection;
@@ -40,26 +39,15 @@ beforeEach(function () {
 });
 
 /**
- * Seed an active connection with Crypt-encrypted tokens (never near expiry, so the
- * sync methods use the stored token without a refresh round-trip).
+ * Seed an active connection backed by a core OAuthConnection grant with a valid
+ * (non-expired) stored token, so the sync methods use it without a refresh
+ * round-trip (see gbpMakeConnection in gbp_bootstrap.php).
  *
  * @param  array<string, mixed>  $overrides
  */
 function gbpMutConnection(string $userId, array $overrides = []): Connection
 {
-    return Connection::withoutTenantScope()->create(array_merge([
-        'tenant_type' => 'rooftop',
-        'tenant_id' => PLUGIN_TEST_TENANT,
-        'google_account_resource_name' => 'accounts/acc-1',
-        'google_account_id' => 'acc-1',
-        'google_account_name' => 'Test Account',
-        'granted_scopes_json' => [],
-        'access_token_encrypted' => Crypt::encryptString('stored-access-token'),
-        'refresh_token_encrypted' => Crypt::encryptString('stored-refresh-token'),
-        'access_token_expires_at' => now()->addHour(),
-        'status' => 'active',
-        'connected_by' => $userId,
-    ], $overrides));
+    return gbpMakeConnection($userId, $overrides);
 }
 
 /**

@@ -22,16 +22,15 @@ declare(strict_types=1);
  * lives in GbpRlsIsolationTest (all 6 tables, both directions) and GbpCronTest (#18).
  */
 
+use App\Models\OAuthAuthorizationRequest;
+use App\Models\OAuthConnection;
 use App\Models\Plugin;
 use App\Plugins\PluginManager;
-use App\Support\Scopes\TenantScope;
 use App\Support\SystemContext;
-use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\Connection;
-use Vctrs\Plugins\VbGoogleBusinessProfile\Models\OauthState;
 
 require_once __DIR__.'/gbp_bootstrap.php';
 
@@ -63,17 +62,18 @@ it('installs the signed vb-google-business-profile, boots it, serves an envelope
     // The plugin's server code actually executed (register() ran).
     expect(app(PluginManager::class)->serverCodeRan('vb-google-business-profile'))->toBeTrue();
 
-    // Migrations ran: all six gbp tables exist.
+    // Migrations ran: the five gbp tables exist, and the hand-rolled oauth_states
+    // table is gone (dropped — PKCE state lives on core oauth_authorization_requests).
     foreach ([
         'google_business_profile_connections',
         'google_business_profile_locations',
-        'google_business_profile_oauth_states',
         'google_business_profile_performance',
         'google_business_profile_reviews',
         'google_business_profile_sync_runs',
     ] as $table) {
         expect(Schema::hasTable($table))->toBeTrue("missing table {$table}");
     }
+    expect(Schema::hasTable('google_business_profile_oauth_states'))->toBeFalse();
 
     // A session-authed enveloped read route resolves (200 + {status:success}),
     // proving src/routes.php loaded — NOT the 404 the vb-native spike caught.
@@ -83,14 +83,27 @@ it('installs the signed vb-google-business-profile, boots it, serves an envelope
         ->assertJsonPath('status', 'success');
 
     // ── OAUTH CALLBACK ROUND-TRIP PROOF ──────────────────────────────────────────
-    // Seed an unconsumed oauth_state for the acting user in tenant A (PLUGIN_TEST_TENANT),
-    // fake the three Google hosts the callback touches (token exchange → account
-    // discovery → the initial empty location sync), then hit the PUBLIC callback and
-    // prove a connection is created under tenant A and the state is consumed.
-    $state = OauthState::withoutTenantScope()->create([
+    // Seed a core OAuthConnection grant + a pending oauth_authorization_requests row
+    // for tenant A (PLUGIN_TEST_TENANT) — the rows the connect endpoint would have
+    // persisted via OAuthConnectionManager::beginAuthorization — fake the three
+    // Google hosts the callback touches (token exchange → account discovery → the
+    // initial empty location sync), then hit the PUBLIC callback and prove the
+    // tokens land on the grant and a gbp connection referencing it is created
+    // under tenant A, with the state row single-used.
+    $oauth = OAuthConnection::withoutTenantScope()->create([
         'tenant_type' => 'rooftop',
         'tenant_id' => PLUGIN_TEST_TENANT,
-        'user_id' => $user->id,
+        'provider' => 'google',
+        'client_id' => 'cid',
+        'secrets' => ['client_secret' => 'csecret'],
+        'scopes' => ['https://www.googleapis.com/auth/business.manage'],
+        'status' => 'configuring',
+    ]);
+    OAuthAuthorizationRequest::withoutTenantScope()->create([
+        'tenant_type' => 'rooftop',
+        'tenant_id' => PLUGIN_TEST_TENANT,
+        'connection_id' => $oauth->id,
+        'provider' => 'google',
         'state' => 'state-token-boot',
         'code_verifier' => 'the-code-verifier',
         'redirect_uri' => 'http://localhost/integrations/google-business-profile/callback',
@@ -112,25 +125,31 @@ it('installs the signed vb-google-business-profile, boots it, serves an envelope
     ]);
 
     $response = $this->actingAs($user)->get(
-        '/integrations/google-business-profile/callback?code=auth-code&state='.$state->state,
+        '/integrations/google-business-profile/callback?code=auth-code&state=state-token-boot',
     );
 
     $response->assertRedirect();
     expect($response->headers->get('Location'))
         ->toContain('/dashboard/plugins/vb-google-business-profile/view?connected=1');
 
-    // The connection was created under tenant A with the exchanged (encrypted) tokens.
+    // The exchanged tokens landed on the core grant (encrypted at rest by the
+    // EncryptedJsonKeys cast) and it is now connected.
+    $freshGrant = OAuthConnection::withoutTenantScope()->findOrFail($oauth->id);
+    expect($freshGrant->status)->toBe('connected')
+        ->and($freshGrant->secrets['access_token'])->toBe('ya29.access')
+        ->and($freshGrant->secrets['refresh_token'])->toBe('1//refresh');
+
+    // The thin gbp connection was created under tenant A, referencing the grant.
     $connection = Connection::withoutTenantScope()->firstOrFail();
     expect($connection->tenant_type)->toBe('rooftop')
         ->and($connection->tenant_id)->toBe(PLUGIN_TEST_TENANT)
         ->and($connection->google_account_id)->toBe('acc-1')
         ->and($connection->status)->toBe('active')
         ->and($connection->connected_by)->toBe($user->id)
-        ->and(Crypt::decryptString($connection->access_token_encrypted))->toBe('ya29.access')
-        ->and(Crypt::decryptString($connection->refresh_token_encrypted))->toBe('1//refresh');
+        ->and($connection->oauth_connection_id)->toBe($oauth->id);
 
-    // The state is now consumed (single-use).
-    expect($state->refresh()->consumed_at)->not->toBeNull();
+    // The PKCE state row is now consumed (single-use — deleted).
+    expect(OAuthAuthorizationRequest::withoutTenantScope()->where('state', 'state-token-boot')->exists())->toBeFalse();
 
     // Cross-tenant: tenant A's session sees the connection; a tenant-B session does not.
     $seenByA = SystemContext::runAsTenant('rooftop', PLUGIN_TEST_TENANT,

@@ -44,8 +44,6 @@ function gbpReadConnection(string $userId, array $attrs = []): Connection
         'google_account_id' => (string) Str::uuid(),
         'google_account_name' => 'Test Account',
         'granted_scopes_json' => [],
-        'access_token_encrypted' => 'x',
-        'refresh_token_encrypted' => 'y',
         'status' => 'active',
         'connected_by' => $userId,
     ], $attrs));

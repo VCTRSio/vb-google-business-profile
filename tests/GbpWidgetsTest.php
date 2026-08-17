@@ -51,8 +51,6 @@ function gbpwConnection(array $attrs = []): Connection
         'google_account_resource_name' => 'accounts/acc-'.$seq,
         'google_account_id' => 'acc-'.$seq,
         'granted_scopes_json' => [],
-        'access_token_encrypted' => 'x',
-        'refresh_token_encrypted' => 'y',
         'status' => 'active',
         'connected_by' => '00000000-0000-0000-0000-000000000001',
     ], $attrs));

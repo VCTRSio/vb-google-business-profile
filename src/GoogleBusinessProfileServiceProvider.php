@@ -16,7 +16,6 @@ use Vctrs\Plugins\VbGoogleBusinessProfile\Models\Location;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\Review;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Services\GbpSyncService;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Services\GoogleBusinessProfileClient;
-use Vctrs\Plugins\VbGoogleBusinessProfile\Services\GoogleOAuthClient;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Support\GoogleOAuthProvider;
 
 class GoogleBusinessProfileServiceProvider implements PluginModule, ProvidesScheduledTasks
@@ -39,7 +38,6 @@ class GoogleBusinessProfileServiceProvider implements PluginModule, ProvidesSche
     {
         Route::group([], $this->dir.'/src/routes.php');
 
-        app()->singleton(GoogleOAuthClient::class);
         app()->singleton(GoogleBusinessProfileClient::class);
         app()->singleton(GbpSyncService::class);
         app()->singleton(GbpDirectory::class);

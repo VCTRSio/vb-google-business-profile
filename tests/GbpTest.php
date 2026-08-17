@@ -52,8 +52,6 @@ function gbpTestConnection(string $userId): Connection
         'google_account_id' => 'test-gbp',
         'google_account_name' => 'Test Account',
         'granted_scopes_json' => [],
-        'access_token_encrypted' => 'x',
-        'refresh_token_encrypted' => 'y',
         'status' => 'active',
         'connected_by' => $userId,
     ]);

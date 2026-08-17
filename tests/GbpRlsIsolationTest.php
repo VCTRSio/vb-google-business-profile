@@ -27,7 +27,6 @@ declare(strict_types=1);
 use App\Support\Rls\TenantGuc;
 use App\Support\Scopes\TenantScope;
 use App\Support\SystemContext;
-use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\Connection;
@@ -62,8 +61,6 @@ it('enforces cross-tenant isolation on gbp connections/locations/reviews under a
             'google_account_id' => 'acc-'.substr($tid, 0, 8),
             'google_account_name' => 'Acct',
             'granted_scopes_json' => '[]',
-            'access_token_encrypted' => Crypt::encryptString('x'),
-            'refresh_token_encrypted' => Crypt::encryptString('y'),
             'status' => 'active',
             'connected_by' => (string) Str::uuid(),
             'created_at' => now(),

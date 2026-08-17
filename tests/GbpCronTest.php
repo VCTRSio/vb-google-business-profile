@@ -56,26 +56,15 @@ require_once __DIR__.'/gbp_bootstrap.php';
 const GBP_CRON_SECOND_TENANT = '22222222-2222-2222-2222-222222222222';
 
 /**
- * Seed an active connection with Crypt-encrypted tokens (never near expiry, so no
- * refresh round-trip happens).
+ * Seed an active connection backed by a core OAuthConnection grant with a valid
+ * (non-expired) stored token, so no refresh round-trip happens (see
+ * gbpMakeConnection in gbp_bootstrap.php).
  *
  * @param  array<string, mixed>  $overrides
  */
 function gbpCronConnection(array $overrides = []): Connection
 {
-    return Connection::withoutTenantScope()->create(array_merge([
-        'tenant_type' => 'rooftop',
-        'tenant_id' => PLUGIN_TEST_TENANT,
-        'google_account_resource_name' => 'accounts/acc-1',
-        'google_account_id' => 'acc-1',
-        'google_account_name' => 'Test Account',
-        'granted_scopes_json' => [],
-        'access_token_encrypted' => Crypt::encryptString('stored-access-token'),
-        'refresh_token_encrypted' => Crypt::encryptString('stored-refresh-token'),
-        'access_token_expires_at' => now()->addHour(),
-        'status' => 'active',
-        'connected_by' => pluginTestUser()->id,
-    ], $overrides));
+    return gbpMakeConnection(pluginTestUser()->id, $overrides);
 }
 
 /**
@@ -206,19 +195,40 @@ it('LocationsSyncJob under app_user FORCE RLS touches only the run-tenant rows (
     $tenantB = (string) Str::uuid();
     $priorDefault = config('database.default');
 
+    // Seed a committed core OAuthConnection grant (valid stored token, no refresh
+    // round-trip) + a gbp connection referencing it, both on pgsql_ddl so the
+    // separate app_user session sees them. The secrets jsonb mirrors the
+    // EncryptedJsonKeys storage format (named keys ciphertexted at rest).
     $seedConnection = function (string $tid) {
+        $oauthId = (string) Str::uuid();
+        DB::connection('pgsql_ddl')->table('oauth_connections')->insert([
+            'id' => $oauthId,
+            'tenant_type' => 'rooftop',
+            'tenant_id' => $tid,
+            'provider' => 'google',
+            'client_id' => 'cid',
+            'secrets' => json_encode([
+                'client_secret' => Crypt::encryptString('csecret'),
+                'access_token' => Crypt::encryptString('ya29.stored'),
+                'refresh_token' => Crypt::encryptString('1//stored'),
+            ]),
+            'token_expires_at' => now()->addHour(),
+            'scopes' => '["https://www.googleapis.com/auth/business.manage"]',
+            'status' => 'connected',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
         $id = (string) Str::uuid();
         DB::connection('pgsql_ddl')->table('google_business_profile_connections')->insert([
             'id' => $id,
             'tenant_type' => 'rooftop',
             'tenant_id' => $tid,
+            'oauth_connection_id' => $oauthId,
             'google_account_resource_name' => 'accounts/acc-'.substr($tid, 0, 8),
             'google_account_id' => 'acc-'.substr($tid, 0, 8),
             'google_account_name' => 'Acct',
             'granted_scopes_json' => '[]',
-            'access_token_encrypted' => Crypt::encryptString('stored-access-token'),
-            'refresh_token_encrypted' => Crypt::encryptString('stored-refresh-token'),
-            'access_token_expires_at' => now()->addHour(),
             'status' => 'active',
             'connected_by' => (string) Str::uuid(),
             'created_at' => now(),
@@ -289,7 +299,7 @@ it('LocationsSyncJob under app_user FORCE RLS touches only the run-tenant rows (
         // rows rather than dropping the tables. FORCE RLS / the app_user grant stay
         // applied (idempotent; the owner/superuser bypasses FORCE, so other tests are
         // unaffected).
-        foreach (['google_business_profile_sync_runs', 'google_business_profile_locations', 'google_business_profile_connections'] as $t) {
+        foreach (['google_business_profile_sync_runs', 'google_business_profile_locations', 'google_business_profile_connections', 'oauth_connections', 'integration_runs'] as $t) {
             DB::connection('pgsql_ddl')->table($t)->whereIn('tenant_id', [$tenantA, $tenantB])->delete();
         }
         config(['database.default' => $priorDefault]);

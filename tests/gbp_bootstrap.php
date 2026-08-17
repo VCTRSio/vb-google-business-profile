@@ -164,27 +164,43 @@ if (! function_exists('gbpInstallSignedAndBoot')) {
 
 if (! function_exists('gbpMakeConnection')) {
     /**
-     * Seed an active connection with Crypt-encrypted tokens and a future
-     * access_token_expires_at (never near expiry, so the sync methods use the
-     * stored token without a refresh round-trip). Copies the exact fixture
-     * GbpSyncTest builds via its gbpSyncConnection() helper. (Task 5 rewrites
-     * this helper for the OAuth swap.)
+     * Create a core OAuthConnection (grant, valid token) + a linked active gbp
+     * Connection for PLUGIN_TEST_TENANT. Returns the gbp Connection.
+     *
+     * Because token_expires_at is in the future, OAuthConnectionManager::accessToken()
+     * returns the stored access_token without an HTTP refresh — so sync tests need
+     * only fake the GBP API hosts, not the token endpoint.
+     *
+     * @param  array<string, mixed>  $connOverrides
      */
-    function gbpMakeConnection(string $userId): \Vctrs\Plugins\VbGoogleBusinessProfile\Models\Connection
+    function gbpMakeConnection(string $userId, array $connOverrides = []): \Vctrs\Plugins\VbGoogleBusinessProfile\Models\Connection
     {
-        return \Vctrs\Plugins\VbGoogleBusinessProfile\Models\Connection::withoutTenantScope()->create([
+        $oauth = \App\Models\OAuthConnection::withoutTenantScope()->create([
             'tenant_type' => 'rooftop',
             'tenant_id' => PLUGIN_TEST_TENANT,
+            'provider' => 'google',
+            'client_id' => 'cid',
+            'secrets' => [
+                'client_secret' => 'csecret',
+                'access_token' => 'ya29.stored',
+                'refresh_token' => '1//stored',
+            ],
+            'token_expires_at' => now()->addHour(),
+            'scopes' => ['https://www.googleapis.com/auth/business.manage'],
+            'status' => 'connected',
+        ]);
+
+        return \Vctrs\Plugins\VbGoogleBusinessProfile\Models\Connection::withoutTenantScope()->create(array_merge([
+            'tenant_type' => 'rooftop',
+            'tenant_id' => PLUGIN_TEST_TENANT,
+            'oauth_connection_id' => $oauth->id,
             'google_account_resource_name' => 'accounts/acc-1',
             'google_account_id' => 'acc-1',
             'google_account_name' => 'Test Account',
-            'granted_scopes_json' => [],
-            'access_token_encrypted' => \Illuminate\Support\Facades\Crypt::encryptString('stored-access-token'),
-            'refresh_token_encrypted' => \Illuminate\Support\Facades\Crypt::encryptString('stored-refresh-token'),
-            'access_token_expires_at' => now()->addHour(),
+            'granted_scopes_json' => ['https://www.googleapis.com/auth/business.manage'],
             'status' => 'active',
             'connected_by' => $userId,
-        ]);
+        ], $connOverrides));
     }
 }
 

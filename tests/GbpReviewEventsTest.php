@@ -5,7 +5,6 @@ declare(strict_types=1);
 use App\Events\FeedEventRequested;
 use App\Events\TaskRequested;
 use App\Support\TenantContext;
-use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\Connection;
@@ -19,15 +18,8 @@ require_once __DIR__.'/gbp_bootstrap.php';
 
 function gbpEvConnection(): Connection
 {
-    return Connection::withoutTenantScope()->create([
-        'tenant_type' => 'rooftop', 'tenant_id' => PLUGIN_TEST_TENANT,
-        'google_account_resource_name' => 'accounts/acc-1', 'google_account_id' => 'acc-1',
-        'granted_scopes_json' => [],
-        'access_token_encrypted' => Crypt::encryptString('t'),
-        'refresh_token_encrypted' => Crypt::encryptString('r'),
-        'access_token_expires_at' => now()->addHour(), 'status' => 'active',
-        'connected_by' => pluginTestUser()->id,
-    ]);
+    // OAuthConnection-backed fixture (valid stored token, no refresh round-trip).
+    return gbpMakeConnection(pluginTestUser()->id);
 }
 function gbpEvLocation(Connection $c): Location
 {

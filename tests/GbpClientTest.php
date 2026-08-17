@@ -2,12 +2,15 @@
 
 declare(strict_types=1);
 
+use App\Models\OAuthConnection;
+use App\Support\OAuth\OAuthProviderRegistry;
 use App\Support\OutboundUrl;
-use Illuminate\Support\Facades\Crypt;
+use App\Support\SystemContext;
 use Illuminate\Support\Facades\Http;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\Connection;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Services\GbpSyncService;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Services\GoogleBusinessProfileClient;
+use Vctrs\Plugins\VbGoogleBusinessProfile\Support\GoogleOAuthProvider;
 
 require_once __DIR__.'/gbp_bootstrap.php';
 
@@ -25,23 +28,16 @@ require_once __DIR__.'/gbp_bootstrap.php';
  */
 
 /**
- * Seed an active connection with Crypt-encrypted tokens.
+ * Seed an active connection backed by a core OAuthConnection grant with a valid
+ * (non-expired) stored token (see gbpMakeConnection in gbp_bootstrap.php).
  *
  * @param  array<string, mixed>  $overrides
  */
 function gbpClientConnection(array $overrides = []): Connection
 {
-    return Connection::withoutTenantScope()->create(array_merge([
-        'tenant_type' => 'rooftop',
-        'tenant_id' => PLUGIN_TEST_TENANT,
+    return gbpMakeConnection(pluginTestUser()->id, array_merge([
         'google_account_resource_name' => 'accounts/test-gbp',
         'google_account_id' => 'test-gbp',
-        'google_account_name' => 'Test Account',
-        'granted_scopes_json' => [],
-        'access_token_encrypted' => Crypt::encryptString('stored-access-token'),
-        'refresh_token_encrypted' => Crypt::encryptString('stored-refresh-token'),
-        'status' => 'active',
-        'connected_by' => pluginTestUser()->id,
     ], $overrides));
 }
 
@@ -251,35 +247,29 @@ it('guards against SSRF-unsafe outbound URLs', function () {
 });
 
 // ---------------------------------------------------------------------------
-// GbpSyncService::getFreshAccessToken
+// GbpSyncService::getFreshAccessToken (delegates to core OAuthConnectionManager)
 // ---------------------------------------------------------------------------
 
-it('returns the decrypted access token when not near expiry', function () {
-    $connection = gbpClientConnection(['access_token_expires_at' => now()->addHour()]);
+it('returns the grant\'s stored access token when not near expiry', function () {
+    $connection = gbpClientConnection(); // grant token_expires_at is 1h out
 
     Http::fake(); // must NOT hit the token endpoint
 
     $token = app(GbpSyncService::class)->getFreshAccessToken($connection);
 
-    expect($token)->toBe('stored-access-token');
+    expect($token)->toBe('ya29.stored');
     Http::assertNothingSent();
 });
 
-it('returns the decrypted access token when no expiry is recorded', function () {
-    $connection = gbpClientConnection(['access_token_expires_at' => null]);
+it('refreshes via the core manager and persists the token on the grant when expired', function () {
+    // These service tests never boot the plugin, so register the provider the way
+    // the ServiceProvider does — the manager resolves it from the registry.
+    app(OAuthProviderRegistry::class)->register(new GoogleOAuthProvider);
 
-    Http::fake();
-
-    expect(app(GbpSyncService::class)->getFreshAccessToken($connection))->toBe('stored-access-token');
-    Http::assertNothingSent();
-});
-
-it('refreshes and persists the token when within 5 minutes of expiry', function () {
-    config()->set('services.gbp.client_id', 'cid');
-    config()->set('services.gbp.client_secret', 'csecret');
-
-    $connection = gbpClientConnection(['access_token_expires_at' => now()->addMinutes(2)]);
-    $originalExpiry = $connection->access_token_expires_at->getTimestamp();
+    $connection = gbpClientConnection();
+    OAuthConnection::withoutTenantScope()
+        ->whereKey($connection->oauth_connection_id)
+        ->update(['token_expires_at' => now()->subMinute()]);
 
     Http::fake([
         'oauth2.googleapis.com/*' => Http::response([
@@ -290,25 +280,31 @@ it('refreshes and persists the token when within 5 minutes of expiry', function 
         ]),
     ]);
 
-    $token = app(GbpSyncService::class)->getFreshAccessToken($connection);
+    // The refresh records an oauth_token_refresh IntegrationRun in the grant's
+    // tenant scope — bind a tenant context so BelongsToTenant can stamp it.
+    $token = SystemContext::runAsTenant('rooftop', PLUGIN_TEST_TENANT,
+        fn () => app(GbpSyncService::class)->getFreshAccessToken($connection->fresh()));
 
     expect($token)->toBe('refreshed-access-token');
 
-    $fresh = Connection::withoutTenantScope()->findOrFail($connection->id);
-    expect(Crypt::decryptString($fresh->access_token_encrypted))->toBe('refreshed-access-token')
-        ->and(Crypt::decryptString($fresh->refresh_token_encrypted))->toBe('refreshed-refresh-token')
-        ->and($fresh->access_token_expires_at->getTimestamp())->toBeGreaterThan($originalExpiry);
+    $fresh = OAuthConnection::withoutTenantScope()->findOrFail($connection->oauth_connection_id);
+    expect($fresh->secrets['access_token'])->toBe('refreshed-access-token')
+        ->and($fresh->secrets['refresh_token'])->toBe('refreshed-refresh-token')
+        ->and($fresh->token_expires_at->getTimestamp())->toBeGreaterThan(now()->getTimestamp());
 
     Http::assertSent(fn ($request) => $request->url() === 'https://oauth2.googleapis.com/token'
         && $request['grant_type'] === 'refresh_token'
-        && $request['refresh_token'] === 'stored-refresh-token');
+        && $request['refresh_token'] === '1//stored'
+        && $request['client_id'] === 'cid');
 });
 
 it('reuses the existing refresh token when the refresh response omits one', function () {
-    config()->set('services.gbp.client_id', 'cid');
-    config()->set('services.gbp.client_secret', 'csecret');
+    app(OAuthProviderRegistry::class)->register(new GoogleOAuthProvider);
 
-    $connection = gbpClientConnection(['access_token_expires_at' => now()->addMinutes(1)]);
+    $connection = gbpClientConnection();
+    OAuthConnection::withoutTenantScope()
+        ->whereKey($connection->oauth_connection_id)
+        ->update(['token_expires_at' => now()->subMinute()]);
 
     Http::fake([
         'oauth2.googleapis.com/*' => Http::response([
@@ -318,10 +314,11 @@ it('reuses the existing refresh token when the refresh response omits one', func
         ]),
     ]);
 
-    app(GbpSyncService::class)->getFreshAccessToken($connection);
+    SystemContext::runAsTenant('rooftop', PLUGIN_TEST_TENANT,
+        fn () => app(GbpSyncService::class)->getFreshAccessToken($connection->fresh()));
 
-    $fresh = Connection::withoutTenantScope()->findOrFail($connection->id);
-    expect(Crypt::decryptString($fresh->refresh_token_encrypted))->toBe('stored-refresh-token');
+    $fresh = OAuthConnection::withoutTenantScope()->findOrFail($connection->oauth_connection_id);
+    expect($fresh->secrets['refresh_token'])->toBe('1//stored');
 });
 
 it('throws when the connection is not active', function () {
@@ -329,4 +326,11 @@ it('throws when the connection is not active', function () {
 
     expect(fn () => app(GbpSyncService::class)->getFreshAccessToken($connection))
         ->toThrow(RuntimeException::class, 'not active');
+});
+
+it('throws when the connection has no OAuth grant', function () {
+    $connection = gbpClientConnection(['oauth_connection_id' => null]);
+
+    expect(fn () => app(GbpSyncService::class)->getFreshAccessToken($connection))
+        ->toThrow(RuntimeException::class, 'no OAuth grant');
 });

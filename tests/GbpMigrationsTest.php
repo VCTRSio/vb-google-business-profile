@@ -15,13 +15,12 @@ require_once __DIR__.'/gbp_bootstrap.php';
 const GBP_TABLES = [
     'google_business_profile_connections',
     'google_business_profile_locations',
-    'google_business_profile_oauth_states',
     'google_business_profile_performance',
     'google_business_profile_reviews',
     'google_business_profile_sync_runs',
 ];
 
-it('creates all six gbp tables with expected key columns', function () {
+it('creates the five gbp tables with expected key columns', function () {
     gbpRunMigrations();
 
     foreach (GBP_TABLES as $table) {
@@ -32,14 +31,10 @@ it('creates all six gbp tables with expected key columns', function () {
 
     // A couple of table-specific columns to prove the schema, not just the shape.
     expect(Schema::hasColumns('google_business_profile_connections', [
-        'google_account_id', 'granted_scopes_json', 'access_token_encrypted',
-        'refresh_token_encrypted', 'status', 'connected_by',
+        'google_account_id', 'granted_scopes_json', 'status', 'connected_by',
     ]))->toBeTrue();
     expect(Schema::hasColumns('google_business_profile_locations', [
         'connection_id', 'google_location_id', 'title', 'selected_for_sync', 'profile_json',
-    ]))->toBeTrue();
-    expect(Schema::hasColumns('google_business_profile_oauth_states', [
-        'user_id', 'state', 'code_verifier', 'redirect_uri', 'expires_at', 'consumed_at',
     ]))->toBeTrue();
     expect(Schema::hasColumns('google_business_profile_performance', [
         'location_id', 'metric_key', 'bucket_start', 'metric_value', 'raw_json',
@@ -56,6 +51,15 @@ it('adds a nullable oauth_connection_id column to the connections table', functi
     gbpRunMigrations();
 
     expect(Schema::hasColumn('google_business_profile_connections', 'oauth_connection_id'))->toBeTrue();
+});
+
+it('drops the hand-rolled token columns and the oauth_states table', function () {
+    gbpRunMigrations();
+
+    expect(Schema::hasColumn('google_business_profile_connections', 'access_token_encrypted'))->toBeFalse()
+        ->and(Schema::hasColumn('google_business_profile_connections', 'refresh_token_encrypted'))->toBeFalse()
+        ->and(Schema::hasColumn('google_business_profile_connections', 'access_token_expires_at'))->toBeFalse()
+        ->and(Schema::hasTable('google_business_profile_oauth_states'))->toBeFalse();
 });
 
 it('creates the unique (tenant_id, google_review_id) index on the reviews table', function () {

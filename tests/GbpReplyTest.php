@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\Connection;
@@ -34,26 +33,15 @@ beforeEach(function () {
 });
 
 /**
- * Seed an active connection with Crypt-encrypted tokens (never near expiry, so
- * getFreshAccessToken returns the stored token without a refresh round-trip).
+ * Seed an active connection backed by a core OAuthConnection grant with a valid
+ * (non-expired) stored token, so getFreshAccessToken returns it without a refresh
+ * round-trip (see gbpMakeConnection in gbp_bootstrap.php).
  *
  * @param  array<string, mixed>  $overrides
  */
 function gbpReplyConnection(string $userId, array $overrides = []): Connection
 {
-    return Connection::withoutTenantScope()->create(array_merge([
-        'tenant_type' => 'rooftop',
-        'tenant_id' => PLUGIN_TEST_TENANT,
-        'google_account_resource_name' => 'accounts/acc-1',
-        'google_account_id' => 'acc-1',
-        'google_account_name' => 'Test Account',
-        'granted_scopes_json' => [],
-        'access_token_encrypted' => Crypt::encryptString('stored-access-token'),
-        'refresh_token_encrypted' => Crypt::encryptString('stored-refresh-token'),
-        'access_token_expires_at' => now()->addHour(),
-        'status' => 'active',
-        'connected_by' => $userId,
-    ], $overrides));
+    return gbpMakeConnection($userId, $overrides);
 }
 
 /**
@@ -120,14 +108,15 @@ it('PUTs the reply to Google and mirrors reply_comment locally', function () {
 });
 
 it('refreshes an expiring access token before replying (fresh-token path)', function () {
-    config()->set('services.gbp.client_id', 'cid');
-    config()->set('services.gbp.client_secret', 'csecret');
-
     $u = pluginTestUser();
-    // Token already expired → getFreshAccessToken must refresh via the OAuth host.
-    $review = gbpReplyReview(gbpReplyLocation(
-        gbpReplyConnection($u->id, ['access_token_expires_at' => now()->subMinute()])
-    ));
+    // Grant token already expired → getFreshAccessToken delegates to the core
+    // OAuthConnectionManager, which refreshes via the provider token endpoint
+    // (the Google provider is registered — the plugin booted in beforeEach).
+    $connection = gbpReplyConnection($u->id);
+    \App\Models\OAuthConnection::withoutTenantScope()
+        ->whereKey($connection->oauth_connection_id)
+        ->update(['token_expires_at' => now()->subMinute()]);
+    $review = gbpReplyReview(gbpReplyLocation($connection));
 
     Http::fake([
         'oauth2.googleapis.com/*' => Http::response([

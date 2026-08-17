@@ -2,36 +2,31 @@
 
 declare(strict_types=1);
 
+use App\Models\OAuthAuthorizationRequest;
+use App\Models\OAuthConnection;
 use App\Support\TenantContext;
-use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Http\Controllers\OauthController;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Models\Connection;
-use Vctrs\Plugins\VbGoogleBusinessProfile\Models\OauthState;
 
 require_once __DIR__.'/gbp_bootstrap.php';
 
 /**
- * Extracted-plugin port of core tests/Feature/Plugins/GoogleBusinessProfileConnectTest.php.
+ * Connect + callback flow, fully routed through the core OAuth subsystem
+ * (OAuthConnection + OAuthConnectionManager + oauth_authorization_requests PKCE
+ * state — the hand-rolled GoogleOAuthClient/oauth_states machinery is gone).
  *
- * Task 8 deltas vs the in-tree original:
- *   1. The plugin is NOT in the app tree, so beforeEach installs + boots the signed
- *      artifact (gbpInstallSignedAndBoot) to make its routes live.
- *   2. getConnectPath moved out of the dead `dashboard/google-business-profile` web
- *      group into the enveloped session-api group as POST /api/v1/gbp/connect. On
- *      success it now returns App\Support\ApiResponse::success(['authorizeUrl' => …])
- *      (the ESM UI navigates via window.location.href) instead of redirect()->away();
- *      the non-rooftop and missing-credentials guards return ApiResponse::error(…, 422)
- *      instead of back()->withErrors(). Assertions adapted accordingly.
- *   3. The public OAuth callback path is product-stable
- *      (/integrations/google-business-profile/callback) but OauthController::DASHBOARD
- *      now points at the extracted view route
- *      (/dashboard/plugins/vb-google-business-profile/view), so every callback redirect
- *      lands there with the same query flags.
+ * getConnectPath (POST /api/v1/gbp/connect, gated gbp.connect.rooftop) creates a
+ * core OAuthConnection from the env-sourced BYOK credentials and returns the
+ * manager-built authorize URL (+ Google's offline-access params) in the
+ * ApiResponse envelope. The PUBLIC callback exchanges the code via
+ * OAuthConnectionManager::handleCallback (tenant resolved from the persisted
+ * auth-request row), then discovers accounts and creates one thin gbp Connection
+ * per account referencing the grant.
  *
- * Auth is a SESSION (actingAs → the `web` guard the session-api group resolves
- * through) — never a Bearer token. Every networked path is Http::fake()'d.
+ * Auth is a SESSION (actingAs → the `web` guard) — never a Bearer token. Every
+ * networked path is Http::fake()'d (Http::fake intercepts core's OutboundHttp).
  */
 beforeEach(function () {
     config()->set('services.gbp.client_id', 'cid');
@@ -43,21 +38,29 @@ beforeEach(function () {
 });
 
 /**
- * Seed an unconsumed, unexpired oauth_states row for PLUGIN_TEST_TENANT + $userId.
+ * Seed a core OAuthConnection grant (status=configuring) + a pending
+ * OAuthAuthorizationRequest (state st-1) for PLUGIN_TEST_TENANT — the rows
+ * beginAuthorization would have persisted. Returns the OAuthConnection.
  *
- * @param  array<string, mixed>  $overrides
+ * @param  array<string, mixed>  $requestOverrides
  */
-function gbpOauthState(string $userId, array $overrides = []): OauthState
+function gbpGrantWithPendingAuth(array $requestOverrides = []): OAuthConnection
 {
-    return OauthState::withoutTenantScope()->create(array_merge([
-        'tenant_type' => 'rooftop',
-        'tenant_id' => PLUGIN_TEST_TENANT,
-        'user_id' => $userId,
-        'state' => 'state-token-abc',
-        'code_verifier' => 'the-code-verifier',
-        'redirect_uri' => 'http://localhost/integrations/google-business-profile/callback',
+    $oauth = OAuthConnection::withoutTenantScope()->create([
+        'tenant_type' => 'rooftop', 'tenant_id' => PLUGIN_TEST_TENANT,
+        'provider' => 'google', 'client_id' => 'cid',
+        'secrets' => ['client_secret' => 'csecret'],
+        'scopes' => ['https://www.googleapis.com/auth/business.manage'], 'status' => 'configuring',
+    ]);
+    OAuthAuthorizationRequest::withoutTenantScope()->create(array_merge([
+        'tenant_type' => 'rooftop', 'tenant_id' => PLUGIN_TEST_TENANT,
+        'connection_id' => $oauth->id, 'provider' => 'google',
+        'state' => 'st-1', 'code_verifier' => str_repeat('v', 64),
+        'redirect_uri' => url('/integrations/google-business-profile/callback'),
         'expires_at' => now()->addMinutes(10),
-    ], $overrides));
+    ], $requestOverrides));
+
+    return $oauth;
 }
 
 /**
@@ -86,7 +89,7 @@ function gbpCallbackFakes(array $tokenOverrides = []): void
 
 // ── getConnectPath (POST /api/v1/gbp/connect, can:gbp.connect.rooftop) ─────────
 
-it('returns an enveloped authorize URL and persists a 10-minute oauth_states row when credentials are configured', function () {
+it('returns an enveloped authorize URL and persists a core OAuthConnection + PKCE auth request', function () {
     $u = pluginTestUser();
 
     $response = $this->actingAs($u)->postJson('/api/v1/gbp/connect');
@@ -94,23 +97,28 @@ it('returns an enveloped authorize URL and persists a 10-minute oauth_states row
     $response->assertOk()->assertJson(['status' => 'success']);
 
     $authorizeUrl = (string) $response->json('data.authorizeUrl');
-    expect($authorizeUrl)->toStartWith('https://accounts.google.com/o/oauth2/v2/auth?');
+    expect($authorizeUrl)->toStartWith('https://accounts.google.com/o/oauth2/v2/auth?')
+        ->toContain('access_type=offline')
+        ->toContain('prompt=consent')
+        ->toContain('include_granted_scopes=true')
+        ->toContain('state=');
 
-    $state = OauthState::withoutTenantScope()->firstOrFail();
-    expect($state->tenant_type)->toBe('rooftop')
-        ->and($state->tenant_id)->toBe(PLUGIN_TEST_TENANT)
-        ->and($state->user_id)->toBe($u->id)
-        ->and($state->code_verifier)->not->toBeEmpty()
-        ->and($state->consumed_at)->toBeNull()
-        // expires_at ~10 minutes out (allow a small clock window).
-        ->and($state->expires_at->getTimestamp())->toBeGreaterThan(now()->addMinutes(9)->getTimestamp())
-        ->and($state->expires_at->getTimestamp())->toBeLessThanOrEqual(now()->addMinutes(10)->getTimestamp());
+    // One core grant row, seeded from the env-sourced BYOK credentials.
+    $oauth = OAuthConnection::withoutTenantScope()->where('provider', 'google')->firstOrFail();
+    expect($oauth->tenant_type)->toBe('rooftop')
+        ->and($oauth->tenant_id)->toBe(PLUGIN_TEST_TENANT)
+        ->and($oauth->client_id)->toBe('cid')
+        ->and($oauth->status)->toBe('configuring');
 
-    // The authorize URL carries the same state token that was stored.
-    expect($authorizeUrl)->toContain('state='.$state->state);
+    // One pending PKCE auth request whose state is carried by the authorize URL.
+    $req = OAuthAuthorizationRequest::withoutTenantScope()->where('connection_id', $oauth->id)->firstOrFail();
+    expect($req->tenant_id)->toBe(PLUGIN_TEST_TENANT)
+        ->and($req->code_verifier)->not->toBeEmpty()
+        ->and($req->expires_at->getTimestamp())->toBeGreaterThan(now()->addMinutes(9)->getTimestamp());
+    expect($authorizeUrl)->toContain('state='.$req->state);
 });
 
-it('returns a 422 OAuth-configuration error envelope and persists no state when credentials are absent', function () {
+it('returns a 422 OAuth-configuration error envelope and persists nothing when credentials are absent', function () {
     config()->set('services.gbp.client_id', '');
     config()->set('services.gbp.client_secret', '');
     putenv('GOOGLE_CLIENT_ID');
@@ -123,14 +131,15 @@ it('returns a 422 OAuth-configuration error envelope and persists no state when 
         ->assertJson(['status' => 'error']);
 
     expect((string) $response->json('error'))->toContain('OAuth configuration required');
-    expect(OauthState::withoutTenantScope()->count())->toBe(0);
+    expect(OAuthConnection::withoutTenantScope()->where('provider', 'google')->count())->toBe(0);
+    expect(OAuthAuthorizationRequest::withoutTenantScope()->where('provider', 'google')->count())->toBe(0);
 });
 
-it('returns a 422 rooftop error envelope and persists no state when the active tenant is not a rooftop', function () {
+it('returns a 422 rooftop error envelope and persists nothing when the active tenant is not a rooftop', function () {
     // The `.rooftop`-scoped connect permission never resolves at a group tenant, so
     // the HTTP gate can't reach this defensive branch — bind a non-rooftop tenant
     // context and invoke the controller directly to prove the guard returns the
-    // enveloped 422 (1:1 with the in-tree back()->withErrors non-rooftop guard).
+    // enveloped 422.
     $u = pluginTestUser();
     app()->instance(TenantContext::class, new TenantContext($u->id, 'group', PLUGIN_TEST_TENANT, ''));
 
@@ -140,7 +149,7 @@ it('returns a 422 rooftop error envelope and persists no state when the active t
     $payload = $response->getData(true);
     expect($payload['status'])->toBe('error')
         ->and((string) $payload['error'])->toContain('must be linked to a rooftop');
-    expect(OauthState::withoutTenantScope()->count())->toBe(0);
+    expect(OAuthConnection::withoutTenantScope()->where('provider', 'google')->count())->toBe(0);
 });
 
 it('denies connect without the gbp.connect.rooftop permission', function () {
@@ -154,45 +163,46 @@ it('denies connect without the gbp.connect.rooftop permission', function () {
 
 // ── callback (GET /integrations/google-business-profile/callback) ──────────────
 
-it('exchanges the code, discovers accounts, creates a connection, consumes the state and redirects connected=1 to the view route', function () {
+it('exchanges the code, stores tokens on the grant, and creates a gbp connection', function () {
     $u = pluginTestUser();
-    $state = gbpOauthState($u->id);
+    $this->actingAs($u);
+
+    $oauth = gbpGrantWithPendingAuth();
     gbpCallbackFakes();
 
-    $response = $this->actingAs($u)->get(
-        '/integrations/google-business-profile/callback?code=auth-code&state='.$state->state,
-    );
+    $response = $this->get('/integrations/google-business-profile/callback?code=abc&state=st-1');
 
     $response->assertRedirect();
     expect($response->headers->get('Location'))
         ->toContain('/dashboard/plugins/vb-google-business-profile/view?connected=1')
         ->toContain('connections=1');
 
-    $connection = Connection::withoutTenantScope()->firstOrFail();
-    expect($connection->tenant_type)->toBe('rooftop')
-        ->and($connection->tenant_id)->toBe(PLUGIN_TEST_TENANT)
-        ->and($connection->google_account_id)->toBe('acc-1')
-        ->and($connection->google_account_resource_name)->toBe('accounts/acc-1')
-        ->and($connection->google_account_name)->toBe('Test Account')
-        ->and($connection->status)->toBe('active')
-        ->and($connection->connected_by)->toBe($u->id)
-        // tokens are Crypt-encrypted at rest and decrypt back to the exchanged values.
-        ->and(Crypt::decryptString($connection->access_token_encrypted))->toBe('ya29.access')
-        ->and(Crypt::decryptString($connection->refresh_token_encrypted))->toBe('1//refresh')
-        ->and($connection->granted_scopes_json)->toBe(['https://www.googleapis.com/auth/business.manage']);
+    // Tokens landed on the core grant; state is now connected.
+    $fresh = OAuthConnection::withoutTenantScope()->find($oauth->id);
+    expect($fresh->status)->toBe('connected')
+        ->and($fresh->secrets['access_token'])->toBe('ya29.access')
+        ->and($fresh->secrets['refresh_token'])->toBe('1//refresh');
 
-    // The state row is now consumed and cannot be reused.
-    $state->refresh();
-    expect($state->consumed_at)->not->toBeNull();
+    // The PKCE state row is single-use — deleted after success.
+    expect(OAuthAuthorizationRequest::withoutTenantScope()->where('state', 'st-1')->exists())->toBeFalse();
+
+    // One thin gbp Connection per discovered account, referencing the grant.
+    $conn = Connection::withoutTenantScope()->where('google_account_id', 'acc-1')->firstOrFail();
+    expect($conn->oauth_connection_id)->toBe($oauth->id)
+        ->and($conn->tenant_type)->toBe('rooftop')
+        ->and($conn->tenant_id)->toBe(PLUGIN_TEST_TENANT)
+        ->and($conn->google_account_resource_name)->toBe('accounts/acc-1')
+        ->and($conn->google_account_name)->toBe('Test Account')
+        ->and($conn->status)->toBe('active')
+        ->and($conn->connected_by)->toBe($u->id)
+        ->and($conn->granted_scopes_json)->toBe(['https://www.googleapis.com/auth/business.manage']);
 });
 
 it('still lands on connected=1 with locationSyncsFailed=1 but logs a structured per-account warning when the initial location sync throws', function () {
-    // QOL row e: the per-connection initial location sync fails (business-info
-    // endpoint 500s). The connect must still succeed (connected=1) and count the
-    // failure, but a structured Log::warning identifying the failed account is
-    // emitted so the silent failure is debuggable.
     $u = pluginTestUser();
-    $state = gbpOauthState($u->id);
+    $this->actingAs($u);
+
+    gbpGrantWithPendingAuth();
 
     Http::fake([
         'oauth2.googleapis.com/*' => Http::response([
@@ -215,9 +225,7 @@ it('still lands on connected=1 with locationSyncsFailed=1 but logs a structured 
 
     Log::spy();
 
-    $response = $this->actingAs($u)->get(
-        '/integrations/google-business-profile/callback?code=auth-code&state='.$state->state,
-    );
+    $response = $this->get('/integrations/google-business-profile/callback?code=abc&state=st-1');
 
     // The connect contract is unchanged: connected=1, one connection, one failed sync.
     $response->assertRedirect();
@@ -237,9 +245,11 @@ it('still lands on connected=1 with locationSyncsFailed=1 but logs a structured 
     })->once();
 });
 
-it('splits the succeeded/failed counts when one of several accounts fails its initial sync (row e)', function () {
+it('splits the succeeded/failed counts when one of several accounts fails its initial sync', function () {
     $u = pluginTestUser();
-    $state = gbpOauthState($u->id);
+    $this->actingAs($u);
+
+    gbpGrantWithPendingAuth();
 
     Http::fake([
         'oauth2.googleapis.com/*' => Http::response([
@@ -266,9 +276,7 @@ it('splits the succeeded/failed counts when one of several accounts fails its in
 
     Log::spy();
 
-    $response = $this->actingAs($u)->get(
-        '/integrations/google-business-profile/callback?code=auth-code&state='.$state->state,
-    );
+    $response = $this->get('/integrations/google-business-profile/callback?code=abc&state=st-1');
 
     $response->assertRedirect();
     expect($response->headers->get('Location'))
@@ -286,12 +294,12 @@ it('splits the succeeded/failed counts when one of several accounts fails its in
     })->once();
 });
 
-it('redirects with invalid_oauth_state and creates no connection when the state is absent', function () {
+it('redirects with invalid_oauth_state and creates no connection when the state is unknown', function () {
     $u = pluginTestUser();
     gbpCallbackFakes();
 
     $response = $this->actingAs($u)->get(
-        '/integrations/google-business-profile/callback?code=auth-code&state=does-not-exist',
+        '/integrations/google-business-profile/callback?code=abc&state=does-not-exist',
     );
 
     $response->assertRedirect();
@@ -301,34 +309,32 @@ it('redirects with invalid_oauth_state and creates no connection when the state 
     Http::assertNothingSent();
 });
 
-it('redirects with invalid_oauth_state when the state belongs to a different user', function () {
-    $owner = pluginTestUser();
-    $other = pluginTestUser();
-    $state = gbpOauthState($owner->id);
+it('redirects with invalid_oauth_state when the auth request has expired', function () {
+    $u = pluginTestUser();
+    gbpGrantWithPendingAuth(['expires_at' => now()->subMinute()]);
     gbpCallbackFakes();
 
-    $response = $this->actingAs($other)->get(
-        '/integrations/google-business-profile/callback?code=auth-code&state='.$state->state,
+    $response = $this->actingAs($u)->get(
+        '/integrations/google-business-profile/callback?code=abc&state=st-1',
     );
 
     $response->assertRedirect();
     expect($response->headers->get('Location'))->toContain('error=invalid_oauth_state');
     expect(Connection::withoutTenantScope()->count())->toBe(0);
 
-    // Consume-first is single-use: a presented state token is burned even when the
-    // user check then fails, so it can't be replayed by the rightful owner either.
-    $state->refresh();
-    expect($state->consumed_at)->not->toBeNull();
+    // The expired state row was burned (single-use, anti-replay).
+    expect(OAuthAuthorizationRequest::withoutTenantScope()->where('state', 'st-1')->exists())->toBeFalse();
+    Http::assertNothingSent();
 });
 
 it('redirects with missing_refresh_token and creates no connection when the token response has no refresh_token', function () {
     $u = pluginTestUser();
-    $state = gbpOauthState($u->id);
+    $this->actingAs($u);
+
+    gbpGrantWithPendingAuth();
     gbpCallbackFakes(['refresh_token' => null]);
 
-    $response = $this->actingAs($u)->get(
-        '/integrations/google-business-profile/callback?code=auth-code&state='.$state->state,
-    );
+    $response = $this->get('/integrations/google-business-profile/callback?code=abc&state=st-1');
 
     $response->assertRedirect();
     expect($response->headers->get('Location'))->toContain('error=missing_refresh_token');
@@ -348,17 +354,17 @@ it('redirects with the provider error and creates no connection when Google retu
     expect(Connection::withoutTenantScope()->count())->toBe(0);
 });
 
-it('gracefully redirects to the view error page (not a 500) and creates no connection when the token exchange throws', function () {
+it('gracefully redirects to the view error page (not a 500) and creates no connection when the token exchange fails', function () {
     $u = pluginTestUser();
-    $state = gbpOauthState($u->id);
+    $this->actingAs($u);
+
+    gbpGrantWithPendingAuth();
 
     Http::fake([
         'oauth2.googleapis.com/*' => Http::response(['error' => 'invalid_grant'], 400),
     ]);
 
-    $response = $this->actingAs($u)->get(
-        '/integrations/google-business-profile/callback?code=auth-code&state='.$state->state,
-    );
+    $response = $this->get('/integrations/google-business-profile/callback?code=abc&state=st-1');
 
     $response->assertRedirect();
     expect($response->status())->toBe(302);
