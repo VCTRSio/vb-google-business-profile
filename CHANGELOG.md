@@ -2,6 +2,32 @@
 
 All notable changes to Google Business Profile are documented here.
 
+## [1.2.0] - 2026-08-17
+
+### Added
+- Integration Fabric — every locations, reviews, and performance sync is now
+  recorded as a core `integration_runs` row (`gbp_locations_sync` /
+  `gbp_reviews_sync` / `gbp_performance_sync`) with a cadence (6h / 1h / 24h) armed
+  on both success and failure, so a silent or failing gbp integration surfaces via
+  the host Health Monitor. OAuth token refreshes are recorded as
+  `oauth_token_refresh` runs by the core OAuth manager.
+- Google OAuth provider registered with the core OAuth provider registry.
+
+### Changed
+- OAuth fully adopts the core OAuth subsystem: connections, PKCE state, token
+  exchange, and refresh now run through `App\Support\OAuth\OAuthConnectionManager`
+  and the core `oauth_connections` / `oauth_authorization_requests` tables. A gbp
+  `Connection` is now a thin domain record referencing its OAuth grant via
+  `oauth_connection_id`. The connect callback no longer performs a per-user match
+  (the single-use, tenant-bound authorization state is the capability, matching
+  core's own OAuth callback).
+- `GbpRelation::MIRRORS` now references the canonical `App\Support\EntityRelation::MIRRORS`.
+
+### Removed
+- The hand-rolled `GoogleOAuthClient`, the `google_business_profile_oauth_states`
+  table + `OauthState` model, and the encrypted token columns on
+  `google_business_profile_connections` (tokens now live on the core OAuthConnection).
+
 ## [1.1.1] - 2026-08-05
 
 ### Fixed
