@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Vctrs\Plugins\VbGoogleBusinessProfile\Support;
 
+use App\Support\EntityRelation;
+
 /**
  * Plugin-local vocabulary for App\Support\EntityReferenceService edges and the
- * outbox event seams. Relation/source/target strings are redeclared here (core
- * link() does not validate them) to keep this Expand pass zero-core. MIRRORS reuses
- * the core App\Support\EntityRelation::MIRRORS string value.
+ * outbox event seams. Source/target-type and feed-event strings are redeclared
+ * here (core has no equivalent). MIRRORS now references the canonical core
+ * App\Support\EntityRelation::MIRRORS const (byte-identical 'mirrors').
  */
 final class GbpRelation
 {
@@ -20,7 +22,7 @@ final class GbpRelation
 
     public const ROOFTOP_TARGET_TYPE = 'rooftop';
 
-    public const MIRRORS = 'mirrors';
+    public const MIRRORS = EntityRelation::MIRRORS;
 
     public const FEED_REVIEW_RECEIVED = 'gbp.review.received';
 
