@@ -6,6 +6,7 @@ use App\Plugins\Contracts\PluginModule;
 use App\Plugins\Contracts\ProvidesScheduledTasks;
 use App\Plugins\PluginManifest;
 use App\Plugins\Scheduling\PluginScheduledJob;
+use App\Support\OAuth\OAuthProviderRegistry;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Route;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Jobs\LocationsSyncJob;
@@ -16,6 +17,7 @@ use Vctrs\Plugins\VbGoogleBusinessProfile\Models\Review;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Services\GbpSyncService;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Services\GoogleBusinessProfileClient;
 use Vctrs\Plugins\VbGoogleBusinessProfile\Services\GoogleOAuthClient;
+use Vctrs\Plugins\VbGoogleBusinessProfile\Support\GoogleOAuthProvider;
 
 class GoogleBusinessProfileServiceProvider implements PluginModule, ProvidesScheduledTasks
 {
@@ -41,6 +43,11 @@ class GoogleBusinessProfileServiceProvider implements PluginModule, ProvidesSche
         app()->singleton(GoogleBusinessProfileClient::class);
         app()->singleton(GbpSyncService::class);
         app()->singleton(GbpDirectory::class);
+
+        $registry = app(OAuthProviderRegistry::class);
+        if (! $registry->has(GoogleOAuthProvider::KEY)) {
+            $registry->register(new GoogleOAuthProvider);
+        }
     }
 
     public function navItems(): array
