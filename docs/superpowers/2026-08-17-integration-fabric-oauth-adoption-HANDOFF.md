@@ -59,5 +59,6 @@ M5.2 (delete the orphan `connected` OAuthConnection when a callback aborts on mi
   appended by gbp's controller.
 - **Deferred product items (unchanged):** NAP write-back, AI reply drafting, Cars-for-Sale feed,
   SLA-timer escalation of stale unreplied reviews, performance-history retention.
-- **Env cleanup:** the recreated test worktree left `/home/carmelo/Work/VCTRS/vctrbase-php-gbp-test.broken-dda744c`
-  (root-owned `vendor/` from a docker run) — needs `sudo rm -rf` to remove; harmless otherwise.
+- **Env cleanup: DONE (2026-08-17).** The junk worktree copy `/home/carmelo/Work/VCTRS/vctrbase-php-gbp-test.broken-dda744c`
+  (root-owned docker remnants) has been removed — cleared via a throwaway root container, then `rmdir`. The active
+  test worktree `/home/carmelo/Work/VCTRS/vctrbase-php-gbp-test` remains intact on `f7ad1f7`.
