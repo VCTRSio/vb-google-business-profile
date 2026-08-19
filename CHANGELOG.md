@@ -2,6 +2,34 @@
 
 All notable changes to Google Business Profile are documented here.
 
+## [1.2.1] - 2026-08-19
+
+Source-hygiene release. No behaviour change, no schema change, no stored-data change.
+
+### Changed
+
+- **Entity-type constant now aliases core.** `GbpRelation::ROOFTOP_TARGET_TYPE` references
+  `App\Support\EntityType::ROOFTOP` instead of redeclaring the string literal. The value is
+  byte-identical to what is already stored in `entity_references`, so this is a no-op on
+  disk — no migration required. The `*_SOURCE_TYPE` and `FEED_*` constants remain literals:
+  plugin-owned source types and feed-event names are namespaced to this plugin and have no
+  core registry entry, since `EntityType` catalogs the shared cross-plugin nouns rather than
+  each plugin's own row types.
+
+### Fixed
+
+- **Corrects an inaccurate note shipped in earlier releases.** `GbpRelation`'s docblock stated
+  that core had no equivalent for its source/target-type strings. That was wrong for
+  `ROOFTOP_TARGET_TYPE`: `App\Support\EntityType` already existed and simply had no adopters
+  anywhere in core or the plugin fleet. Documentation only — the prior code was correct and no
+  stored data was ever affected.
+
+### Added
+
+- `GbpRelationTest` gains coverage pinning the literal on-disk entity-type strings, asserting
+  the `EntityType` aliasing, and asserting the plugin-owned source types are correctly *absent*
+  from the core registry.
+
 ## [1.2.0] - 2026-08-17
 
 ### Added
